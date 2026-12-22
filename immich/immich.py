@@ -2,6 +2,7 @@ import json
 import logging
 import math
 import re
+from datetime import date
 from io import BytesIO
 from itertools import product
 from pathlib import Path
@@ -24,6 +25,16 @@ LUT_FILE = Path(__file__).parent / "lut.json"
 CURSOR_FILE = Path(__file__).parent / "asset_cursor.json"
 INK_NAMES = ("black", "white", "yellow", "red", "blue", "green")
 CORNERS = ("top-left", "top-right", "bottom-left", "bottom-right")
+# Height of the location and date text, relative to the shorter side of the image
+TEXT_SIZES = {"small": 0.033, "medium": 0.045, "large": 0.06}
+DATE_FORMATS = {
+    "dmy": "%d.%m.%Y",
+    "mdy": "%m/%d/%Y",
+    "iso": "%Y-%m-%d",
+    "long": "%-d %B %Y",
+    "month": "%B %Y",
+    "year": "%Y",
+}
 ENHANCEMENTS = ("saturation", "brightness", "contrast", "sharpness")
 
 # The Spectra 6 palettes of Pimoroni's Inky driver, in the order of INK_NAMES.
@@ -305,15 +316,28 @@ def format_location(exif: dict) -> list[str]:
         return [f"{place}, {country}", place]
     return [place or country] if place or country else []
 
-def draw_location(img: Image.Image, texts: list[str], corner: str) -> Image.Image:
-    """Write the first text that fits in small letters into a corner of the image."""
+def get_date_taken(asset: dict) -> date | None:
+    """Return the day a photo was taken, in the time zone where it was taken."""
+    # Immich stores the local time as if it were UTC, so it must not be converted
+    raw = asset.get("localDateTime") or asset.get("fileCreatedAt") or ""
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+
+def draw_corner_text(img: Image.Image, lines: list[list[str]], corner: str, scale: float) -> Image.Image:
+    """
+    Write lines of text into a corner of the image.
+
+    Each line is a list of alternatives, of which the first that fits is used.
+    """
     img = img.convert("RGB")
     draw = ImageDraw.Draw(img)
     # Smooth edges would turn into colored specks on e-paper
     draw.fontmode = "1"
 
-    size = max(14, round(min(img.size) * 0.045))
-    margin = round(size * 0.7)
+    size = max(12, round(min(img.size) * scale))
+    margin = round(size * 0.8)
     try:
         font = ImageFont.truetype(str(FONT_PATH), size)
         font.set_variation_by_axes([600, 100])
@@ -321,17 +345,24 @@ def draw_location(img: Image.Image, texts: list[str], corner: str) -> Image.Imag
         logger.warning(f"Could not load Open-Sans font, falling back to default: {e}")
         font = ImageFont.load_default(size)
 
-    text = next((t for t in texts if draw.textlength(t, font=font) <= img.width - 2 * margin), None)
-    if not text:
-        logger.warning(f"Location {texts[0]!r} is too long to be shown.")
-        return img
+    texts = []
+    for options in lines:
+        text = next((t for t in options if draw.textlength(t, font=font) <= img.width - 2 * margin), None)
+        if text:
+            texts.append(text)
+        else:
+            logger.warning(f"Text {options[0]!r} is too long to be shown.")
 
     vertical, horizontal = corner.split("-")
     x = margin if horizontal == "left" else img.width - margin
-    y = margin if vertical == "top" else img.height - margin
     # Anchored at the letters' ascender or descender, so nothing is cut off
     anchor = ("l" if horizontal == "left" else "r") + ("a" if vertical == "top" else "d")
-    draw.text((x, y), text, font=font, anchor=anchor, fill="white", stroke_width=2, stroke_fill="black")
+    for i, text in enumerate(texts):
+        if vertical == "top":
+            y = margin + round(i * size * 1.4)
+        else:
+            y = img.height - margin - round((len(texts) - 1 - i) * size * 1.4)
+        draw.text((x, y), text, font=font, anchor=anchor, fill="white", stroke_width=2, stroke_fill="black")
     return img
 
 @plugin_bp.route("/plugin/<plugin_id>/immich_albums", methods=["GET"])
@@ -538,8 +569,8 @@ class ImmichProvider:
             logger.error(f"Failed to fetch raw bytes from {asset_url}: {e}")
             return None
 
-    def get_image(self, filters: list[list[tuple[str, str]]], dimensions: tuple[int, int], resize: bool = True, show_captions: bool = False, orientation: str | None = None, randomize: bool = True, use_previews: bool = False, with_location: bool = False) -> tuple[Image.Image, list[str]] | None:
-        """Return a photo and, if requested and known, its location (see format_location)."""
+    def get_image(self, filters: list[list[tuple[str, str]]], dimensions: tuple[int, int], resize: bool = True, show_captions: bool = False, orientation: str | None = None, randomize: bool = True, use_previews: bool = False, with_location: bool = False) -> tuple[Image.Image, list[str], date | None] | None:
+        """Return a photo, its location if requested (see format_location), and the day it was taken."""
         try:
             assets = self.find_assets(filters, with_exif=bool(orientation))
         except Exception as e:
@@ -612,7 +643,7 @@ class ImmichProvider:
             img = draw_caption(img, caption)
             img = img.convert("RGB")
 
-        return img, location
+        return img, location, get_date_taken(selected_asset)
 
 class Immich(BasePlugin):
     def generate_settings_template(self):
@@ -650,6 +681,7 @@ class Immich(BasePlugin):
         show_captions = settings.get("showCaptions") == "true"
         use_previews = settings.get("usePreviews") == "true"
         location_corner = settings.get("locationCorner")
+        date_corner = settings.get("dateCorner")
         # Settings saved before this toggle had any effect don't contain "false"
         randomize = settings.get("randomize") != "false"
 
@@ -687,7 +719,7 @@ class Immich(BasePlugin):
                 )
                 if not result:
                     raise RuntimeError("Failed to load image, please check logs.")
-                img, location = result
+                img, location, date_taken = result
             case _:
                 raise RuntimeError(f"Unsupported album provider: {album_provider}")
 
@@ -731,8 +763,15 @@ class Immich(BasePlugin):
             logger.warning(f"InkyPi's own image settings {active} are applied on top. Set them to 1.0 for best results.")
 
         # At the final size and after the adjustments, to keep small text sharp
+        corner_lines: dict[str, list[list[str]]] = {}
         if location:
-            img = draw_location(img, location, location_corner)
+            corner_lines.setdefault(location_corner, []).append(location)
+        if date_taken and date_corner in CORNERS:
+            date_format = DATE_FORMATS.get(settings.get("dateFormat"), DATE_FORMATS["dmy"])
+            corner_lines.setdefault(date_corner, []).append([date_taken.strftime(date_format)])
+        scale = TEXT_SIZES.get(settings.get("textSize"), TEXT_SIZES["small"])
+        for corner, lines in corner_lines.items():
+            img = draw_corner_text(img, lines, corner, scale)
 
         # Must be last, as any later change would make the driver dither again
         if lut.get("palette") and lut.get("quantize"):

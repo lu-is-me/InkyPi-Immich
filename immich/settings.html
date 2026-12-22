@@ -59,6 +59,34 @@
   </select>
 </div>
 
+<div class="form-group" style="display:flex; align-items:center; gap:10px;">
+  <label for="dateCorner" class="form-label" style="margin:0; white-space:nowrap;">Show Date Taken:</label>
+  <select id="dateCorner" name="dateCorner" class="form-input" style="width:auto; margin:0;">
+    <option value="off">Off</option>
+    <option value="top-left">Top left</option>
+    <option value="top-right">Top right</option>
+    <option value="bottom-left">Bottom left</option>
+    <option value="bottom-right">Bottom right</option>
+  </select>
+  <select id="dateFormat" name="dateFormat" class="form-input" style="width:auto; margin:0;" aria-label="Date format">
+    <option value="dmy">31.12.2026</option>
+    <option value="mdy">12/31/2026</option>
+    <option value="iso">2026-12-31</option>
+    <option value="long">31 December 2026</option>
+    <option value="month">December 2026</option>
+    <option value="year">2026</option>
+  </select>
+</div>
+
+<div class="form-group" style="display:flex; align-items:center; gap:10px;">
+  <label for="textSize" class="form-label" style="margin:0; white-space:nowrap;">Location and Date Size:</label>
+  <select id="textSize" name="textSize" class="form-input" style="width:auto; margin:0;">
+    <option value="small">Small</option>
+    <option value="medium">Medium</option>
+    <option value="large">Large</option>
+  </select>
+</div>
+
 <div class="form-group">
   <label for="usePreviews" class="form-label">Use Previews (smaller downloads):</label>
   <div class="toggle-container">
@@ -173,6 +201,9 @@ function _saveAllSettings() {
   s.filters = document.getElementById("filters").value;
   s.photoOrientation = document.getElementById("photoOrientation").value;
   s.locationCorner = document.getElementById("locationCorner").value;
+  s.dateCorner = document.getElementById("dateCorner").value;
+  s.dateFormat = document.getElementById("dateFormat").value;
+  s.textSize = document.getElementById("textSize").value;
   s.usePreviews = document.getElementById("usePreviews").checked;
   s.showCaptions = document.getElementById("showCaptions").checked;
   s.padImage = document.getElementById("padImage").checked;
@@ -523,6 +554,9 @@ function toggleCollapsible(button) {
     const source = (isInstance ? pluginSettings : saved) || {};
     document.getElementById("photoOrientation").value = source.photoOrientation || "any";
     document.getElementById("locationCorner").value = source.locationCorner || "off";
+    document.getElementById("dateCorner").value = source.dateCorner || "off";
+    document.getElementById("dateFormat").value = source.dateFormat || "dmy";
+    document.getElementById("textSize").value = source.textSize || "small";
     document.getElementById("usePreviews").checked = String(source.usePreviews) === "true";
     document.getElementById("randomize").checked =
       String(isInstance ? source.randomize : source.randomOrder) !== "false";
@@ -578,7 +612,7 @@ function toggleCollapsible(button) {
     setupFilters(source);
 
     // Auto-save on any change
-    ["photoOrientation", "locationCorner", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
+    ["photoOrientation", "locationCorner", "dateCorner", "dateFormat", "textSize", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener("change", _saveAllSettings);

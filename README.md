@@ -12,7 +12,7 @@ Display photos from Immich on InkyPi, selected by album, tag, people or any comb
 - Optional caption overlay from:
   - IPTC image metadata
   - Immich asset description
-- Optional location (nearest city and country) in a corner of the image
+- Optional location (nearest city and country) and date taken in the corners of the image
 - Image enhancement controls:
   - saturation
   - brightness
@@ -75,7 +75,9 @@ Each condition is an album, a tag or a person, joined to the one above it with *
 
 - **Photo Orientation**: show only landscape or only portrait photos, or **Match display** to follow the orientation set in InkyPi. Photos are judged by how they are displayed after rotation. Square photos count as both; photos whose size Immich doesn't know are skipped. If nothing fits, the plugin reports an error.
 - **Random Order**: when off, photos are shown one after another by date taken, starting over at the end.
-- **Show Location**: writes the nearest city and country in small letters into the corner you choose. The names come from Immich's reverse geocoding, so nothing is shown for photos without GPS data. Captions are at the bottom left, so choose a top corner if you use both.
+- **Show Location**: writes the nearest city and country into the corner you choose. The names come from Immich's reverse geocoding, so nothing is shown for photos without GPS data. Captions are at the bottom left, so choose a top corner if you use both.
+- **Show Date Taken**: writes the date into the corner you choose, below the location if both share a corner. For photos without a date of their own, such as some received by messenger, Immich may use the date of the file.
+- **Location and Date Size**: small, medium or large letters.
 - **Use Previews**: downloads Immich's smaller preview image instead of the original. Faster, but may look slightly softer on large displays. Captions then come only from the Immich description, not from IPTC metadata.
 - Edits made in Immich are shown (Immich 2.5 or newer).
 
