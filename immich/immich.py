@@ -23,6 +23,7 @@ FONT_PATH = Path(__file__).parent / "OpenSans-VariableFont_wdth,wght.ttf"
 LUT_FILE = Path(__file__).parent / "lut.json"
 CURSOR_FILE = Path(__file__).parent / "asset_cursor.json"
 INK_NAMES = ("black", "white", "yellow", "red", "blue", "green")
+CORNERS = ("top-left", "top-right", "bottom-left", "bottom-right")
 ENHANCEMENTS = ("saturation", "brightness", "contrast", "sharpness")
 
 # The Spectra 6 palettes of Pimoroni's Inky driver, in the order of INK_NAMES.
@@ -296,6 +297,43 @@ def draw_caption(img: Image.Image, caption: str) -> Image.Image:
 
     return img
 
+def format_location(exif: dict) -> list[str]:
+    """Return the ways to write where a photo was taken, longest first."""
+    city, state, country = ((exif.get(k) or "").strip() for k in ("city", "state", "country"))
+    place = city or state
+    if place and country and place != country:
+        return [f"{place}, {country}", place]
+    return [place or country] if place or country else []
+
+def draw_location(img: Image.Image, texts: list[str], corner: str) -> Image.Image:
+    """Write the first text that fits in small letters into a corner of the image."""
+    img = img.convert("RGB")
+    draw = ImageDraw.Draw(img)
+    # Smooth edges would turn into colored specks on e-paper
+    draw.fontmode = "1"
+
+    size = max(14, round(min(img.size) * 0.045))
+    margin = round(size * 0.7)
+    try:
+        font = ImageFont.truetype(str(FONT_PATH), size)
+        font.set_variation_by_axes([600, 100])
+    except Exception as e:
+        logger.warning(f"Could not load Open-Sans font, falling back to default: {e}")
+        font = ImageFont.load_default(size)
+
+    text = next((t for t in texts if draw.textlength(t, font=font) <= img.width - 2 * margin), None)
+    if not text:
+        logger.warning(f"Location {texts[0]!r} is too long to be shown.")
+        return img
+
+    vertical, horizontal = corner.split("-")
+    x = margin if horizontal == "left" else img.width - margin
+    y = margin if vertical == "top" else img.height - margin
+    # Anchored at the letters' ascender or descender, so nothing is cut off
+    anchor = ("l" if horizontal == "left" else "r") + ("a" if vertical == "top" else "d")
+    draw.text((x, y), text, font=font, anchor=anchor, fill="white", stroke_width=2, stroke_fill="black")
+    return img
+
 @plugin_bp.route("/plugin/<plugin_id>/immich_albums", methods=["GET"])
 def immich_albums(plugin_id):
     device_config = current_app.config["DEVICE_CONFIG"]
@@ -477,7 +515,8 @@ class ImmichProvider:
                 assets.update((a["id"], a) for a in self.get_assets(conditions, with_exif))
         return list(assets.values())
 
-    def get_asset_description(self, asset_id: str) -> str | None:
+    def get_asset_exif(self, asset_id: str) -> dict:
+        """Get what Immich knows about a photo, such as its description and location."""
         try:
             r = self.session.get(
                 f"{self.base_url}/api/assets/{asset_id}",
@@ -485,17 +524,10 @@ class ImmichProvider:
                 timeout=10
             )
             r.raise_for_status()
-            data = r.json() or {}
-            exif = data.get("exifInfo") or {}
-            desc = (exif.get("description") or "").strip()
-            if not desc:
-                return None
-            match = CAPTION_PATTERN.search(desc)
-            if match:
-                return match.group(1).strip()
+            return (r.json() or {}).get("exifInfo") or {}
         except Exception as e:
-            logger.warning(f"Failed to get asset description for {asset_id}: {e}")
-        return None
+            logger.warning(f"Failed to get details of asset {asset_id}: {e}")
+        return {}
 
     def fetch_raw_bytes(self, asset_url: str) -> bytes | None:
         try:
@@ -506,7 +538,8 @@ class ImmichProvider:
             logger.error(f"Failed to fetch raw bytes from {asset_url}: {e}")
             return None
 
-    def get_image(self, filters: list[list[tuple[str, str]]], dimensions: tuple[int, int], resize: bool = True, show_captions: bool = False, orientation: str | None = None, randomize: bool = True, use_previews: bool = False) -> Image.Image | None:
+    def get_image(self, filters: list[list[tuple[str, str]]], dimensions: tuple[int, int], resize: bool = True, show_captions: bool = False, orientation: str | None = None, randomize: bool = True, use_previews: bool = False, with_location: bool = False) -> tuple[Image.Image, list[str]] | None:
+        """Return a photo and, if requested and known, its location (see format_location)."""
         try:
             assets = self.find_assets(filters, with_exif=bool(orientation))
         except Exception as e:
@@ -537,10 +570,16 @@ class ImmichProvider:
         else:
             asset_url = f"{original_url}?edited=true"
 
+        exif = self.get_asset_exif(asset_id) if show_captions or with_location else {}
+        location = format_location(exif) if with_location else []
+        if with_location and not location:
+            logger.info(f"No location found for asset {asset_id}")
+
         caption = None
         if show_captions:
             # Step 1: Check Immich database description (cheap, takes priority)
-            caption = self.get_asset_description(asset_id)
+            match = CAPTION_PATTERN.search(exif.get("description") or "")
+            caption = match.group(1).strip() if match else None
 
             # Step 2: Fall back to IPTC metadata, which needs the full original
             # file. Skipped with previews, whose point is to avoid that download.
@@ -573,7 +612,7 @@ class ImmichProvider:
             img = draw_caption(img, caption)
             img = img.convert("RGB")
 
-        return img
+        return img, location
 
 class Immich(BasePlugin):
     def generate_settings_template(self):
@@ -610,6 +649,7 @@ class Immich(BasePlugin):
         background_option = settings.get("backgroundOption", "blur")
         show_captions = settings.get("showCaptions") == "true"
         use_previews = settings.get("usePreviews") == "true"
+        location_corner = settings.get("locationCorner")
         # Settings saved before this toggle had any effect don't contain "false"
         randomize = settings.get("randomize") != "false"
 
@@ -635,17 +675,19 @@ class Immich(BasePlugin):
                     photo_orientation = None
 
                 provider = ImmichProvider(url, key, self.image_loader)
-                img = provider.get_image(
+                result = provider.get_image(
                     filters,
                     dimensions,
                     resize=not use_padding,
                     show_captions=show_captions,
                     orientation=photo_orientation,
                     randomize=randomize,
-                    use_previews=use_previews
+                    use_previews=use_previews,
+                    with_location=location_corner in CORNERS
                 )
-                if not img:
+                if not result:
                     raise RuntimeError("Failed to load image, please check logs.")
+                img, location = result
             case _:
                 raise RuntimeError(f"Unsupported album provider: {album_provider}")
 
@@ -687,6 +729,10 @@ class Immich(BasePlugin):
         active = {k: system_settings[k] for k in ENHANCEMENTS if float(system_settings.get(k, 1.0)) != 1.0}
         if active:
             logger.warning(f"InkyPi's own image settings {active} are applied on top. Set them to 1.0 for best results.")
+
+        # At the final size and after the adjustments, to keep small text sharp
+        if location:
+            img = draw_location(img, location, location_corner)
 
         # Must be last, as any later change would make the driver dither again
         if lut.get("palette") and lut.get("quantize"):

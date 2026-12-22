@@ -48,6 +48,17 @@
   </div>
 </div>
 
+<div class="form-group" style="display:flex; align-items:center; gap:10px;">
+  <label for="locationCorner" class="form-label" style="margin:0; white-space:nowrap;">Show Location:</label>
+  <select id="locationCorner" name="locationCorner" class="form-input" style="width:auto; margin:0;">
+    <option value="off">Off</option>
+    <option value="top-left">Top left</option>
+    <option value="top-right">Top right</option>
+    <option value="bottom-left">Bottom left</option>
+    <option value="bottom-right">Bottom right</option>
+  </select>
+</div>
+
 <div class="form-group">
   <label for="usePreviews" class="form-label">Use Previews (smaller downloads):</label>
   <div class="toggle-container">
@@ -161,6 +172,7 @@ function _saveAllSettings() {
   const s = _lsRead();
   s.filters = document.getElementById("filters").value;
   s.photoOrientation = document.getElementById("photoOrientation").value;
+  s.locationCorner = document.getElementById("locationCorner").value;
   s.usePreviews = document.getElementById("usePreviews").checked;
   s.showCaptions = document.getElementById("showCaptions").checked;
   s.padImage = document.getElementById("padImage").checked;
@@ -510,6 +522,7 @@ function toggleCollapsible(button) {
     const isInstance = typeof loadPluginSettings !== "undefined" && loadPluginSettings;
     const source = (isInstance ? pluginSettings : saved) || {};
     document.getElementById("photoOrientation").value = source.photoOrientation || "any";
+    document.getElementById("locationCorner").value = source.locationCorner || "off";
     document.getElementById("usePreviews").checked = String(source.usePreviews) === "true";
     document.getElementById("randomize").checked =
       String(isInstance ? source.randomize : source.randomOrder) !== "false";
@@ -565,7 +578,7 @@ function toggleCollapsible(button) {
     setupFilters(source);
 
     // Auto-save on any change
-    ["photoOrientation", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
+    ["photoOrientation", "locationCorner", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener("change", _saveAllSettings);
