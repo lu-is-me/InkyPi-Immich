@@ -21,7 +21,7 @@
       type="text"
       id="album"
       name="album"
-      placeholder="Type or select an album..."
+      placeholder="Optional, type or select an album..."
       class="form-input"
       list="albumSuggestions"
       autocomplete="off"
@@ -46,20 +46,37 @@
   <datalist id="tagSuggestions"></datalist>
 </div>
 
+<div class="form-group">
+  <div style="display:flex; align-items:center; gap:10px;">
+    <label for="personInput" class="form-label" style="margin:0; white-space:nowrap;">People:</label>
+    <input
+      type="text"
+      id="personInput"
+      placeholder="Optional, add one or more people..."
+      class="form-input"
+      list="personSuggestions"
+      autocomplete="off"
+      readonly
+      style="flex:1; margin:0;"
+    >
+    <datalist id="personSuggestions"></datalist>
+    <select id="personMatch" name="personMatch" class="form-input" aria-label="How to match several people" style="width:auto; margin:0;">
+      <option value="any">Any of them</option>
+      <option value="all">All together</option>
+    </select>
+  </div>
+  <div id="personChips" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;"></div>
+  <!-- One name per line -->
+  <input type="hidden" id="personFilter" name="personFilter">
+</div>
+
 <div class="form-group" style="display:flex; align-items:center; gap:10px;">
-  <label for="personFilter" class="form-label" style="margin:0; white-space:nowrap;">Person:</label>
-  <input
-    type="text"
-    id="personFilter"
-    name="personFilter"
-    placeholder="Optional, clear album to search all photos..."
-    class="form-input"
-    list="personSuggestions"
-    autocomplete="off"
-    readonly
-    style="flex:1; margin:0;"
-  >
-  <datalist id="personSuggestions"></datalist>
+  <label for="photoOrientation" class="form-label" style="margin:0; white-space:nowrap;">Photo Orientation:</label>
+  <select id="photoOrientation" name="photoOrientation" class="form-input" style="width:auto; margin:0;">
+    <option value="any">Landscape and portrait</option>
+    <option value="landscape">Landscape only</option>
+    <option value="portrait">Portrait only</option>
+  </select>
 </div>
 
 <div class="form-group">
@@ -187,6 +204,8 @@ function _saveAllSettings() {
   s.album = document.getElementById("album").value;
   s.tagFilter = document.getElementById("tagFilter").value;
   s.personFilter = document.getElementById("personFilter").value;
+  s.personMatch = document.getElementById("personMatch").value;
+  s.photoOrientation = document.getElementById("photoOrientation").value;
   s.usePreviews = document.getElementById("usePreviews").checked;
   s.showCaptions = document.getElementById("showCaptions").checked;
   s.padImage = document.getElementById("padImage").checked;
@@ -271,12 +290,69 @@ function toggleCollapsible(button) {
   }
 
   function setPersonEnabled(enabled) {
-    const person = document.getElementById("personFilter");
+    const person = document.getElementById("personInput");
     if (person) person.readOnly = !enabled;
   }
 
+  let _people = [];
+
+  function addPerson(name) {
+    name = name.trim();
+    if (name && !_people.some(p => p.toLowerCase() === name.toLowerCase())) _people.push(name);
+  }
+
+  // Text still in the input counts as selected too, so it isn't lost on save
+  function syncPeople() {
+    const pending = document.getElementById("personInput").value.trim();
+    document.getElementById("personFilter").value = _people.concat(pending || []).join("\n");
+    _saveAllSettings();
+  }
+
+  function renderPeople() {
+    const chips = document.getElementById("personChips");
+    chips.innerHTML = "";
+    _people.forEach(name => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.textContent = `${name} ✕`;
+      chip.title = `Remove ${name}`;
+      chip.style.cssText = "padding:4px 10px; border:1px solid currentColor; border-radius:12px; background:transparent; color:inherit; cursor:pointer;";
+      chip.addEventListener("click", () => {
+        _people = _people.filter(p => p !== name);
+        renderPeople();
+        syncPeople();
+      });
+      chips.appendChild(chip);
+    });
+  }
+
+  function commitPersonInput() {
+    const input = document.getElementById("personInput");
+    addPerson(input.value);
+    input.value = "";
+    renderPeople();
+    syncPeople();
+  }
+
+  function setupPeople() {
+    document.getElementById("personFilter").value.split(/\r?\n/).forEach(addPerson);
+    renderPeople();
+
+    const input = document.getElementById("personInput");
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); commitPersonInput(); }
+    });
+    input.addEventListener("input", (e) => {
+      // Picking a suggestion: no inputType in Chrome, a replacement in Firefox
+      const picked = !e.inputType || e.inputType === "insertReplacementText";
+      const known = [...document.getElementById("personSuggestions").options].some(o => o.value === input.value);
+      if (picked && known) commitPersonInput();
+      else syncPeople();
+    });
+  }
+
   async function loadPeople(baseUrl) {
-    const personEl = document.getElementById("personFilter");
+    const personEl = document.getElementById("personInput");
     try {
       const res = await fetch(`/plugin/immich/immich_people?base_url=${encodeURIComponent(baseUrl)}`, { cache: "no-store" });
       const data = await res.json().catch(() => null);
@@ -357,7 +433,6 @@ function toggleCollapsible(button) {
         _isUrlValid = true;
         localStorage.setItem("immich_base_url", normalized);
 
-        const albumEl = document.getElementById("album");
         const datalistAl = document.getElementById("albumSuggestions");
         datalistAl.innerHTML = "";
         (data.albums || []).forEach(a => {
@@ -365,8 +440,6 @@ function toggleCollapsible(button) {
           opt.value = a.name;
           datalistAl.appendChild(opt);
         });
-        // Blank album + person means "all photos", so only preselect without a person
-        if (!albumEl.value && !document.getElementById("personFilter").value && data.albums && data.albums.length > 0) albumEl.value = data.albums[0].name;
         setAlbumEnabled(true);
 
         // Enable even if suggestions fail to load, so a name can still be typed
@@ -444,6 +517,9 @@ function toggleCollapsible(button) {
     ["album", "tagFilter", "personFilter"].forEach(id => {
       document.getElementById(id).value = source[id] || "";
     });
+    document.getElementById("personMatch").value = source.personMatch === "all" ? "all" : "any";
+    document.getElementById("photoOrientation").value = source.photoOrientation || "any";
+    setupPeople();
     document.getElementById("usePreviews").checked = String(source.usePreviews) === "true";
     document.getElementById("randomize").checked =
       String(isInstance ? source.randomize : source.randomOrder) !== "false";
@@ -497,7 +573,7 @@ function toggleCollapsible(button) {
     if (bgRadio) bgRadio.checked = true;
 
     // Auto-save on any change
-    ["album", "tagFilter", "personFilter", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
+    ["album", "tagFilter", "personMatch", "photoOrientation", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener("change", _saveAllSettings);

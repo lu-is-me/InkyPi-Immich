@@ -1,14 +1,15 @@
 # Dedicated Immich Plugin for InkyPi
 
-Display photos from an Immich album on InkyPi, with optional tag filtering, captions, padding, image adjustments, and LUT-based color presets.
+Display photos from Immich on InkyPi, selected by album, tag, people or any combination, with captions, padding, image adjustments, and LUT-based color presets.
 
 ## 🚀 Features
 
 - Connects to an Immich server with a Base URL and API key
 - Loads album names dynamically
 - Loads tag suggestions dynamically
-- Optional tag filtering
-- Optional person filtering, using the faces recognized by Immich (within an album or across all photos)
+- Select photos by album, tag, people (faces recognized by Immich), or any combination of these
+- Select several people, matching photos with any of them or all of them together
+- Optionally show only landscape or only portrait photos
 - Optional caption overlay from:
   - IPTC image metadata
   - Immich asset description
@@ -46,9 +47,9 @@ inkypi plugin install immich https://github.com/doowylloh88/immich
     
 2.  The plugin validates the URL and loads available albums & tags
     
-3.  Select an album
+3.  Select an album, a tag, one or more people, or a combination (at least one is required)
     
-4.  Optionally enter a tag filter
+4.  With several people, choose **Any of them** or **All together**
     
 5.  Optionally enable captions
     
@@ -56,14 +57,18 @@ inkypi plugin install immich https://github.com/doowylloh88/immich
     
 7.  The plugin fetches an image, processes it, and returns it for display
 
-### Filtering by person
+### Selecting photos
 
-- Select a name in the **Person** field. Clear the album field to search all photos.
+- Photos must match every field you fill in. Leave the album blank to search all photos.
+- Pick a name in the **People** field to add it, and click a name to remove it again.
+- **Any of them** shows photos with at least one of the people; **All together** only shows photos with everyone in them (others may be in the photo too).
 - Only people you have named in Immich (and not hidden) are available.
-- If the person isn't found or has no matching photos, the plugin reports an error rather than showing unrelated photos.
+- If no photos match the people, the plugin reports an error rather than showing unrelated photos.
+- If a tag matches nothing, it is ignored when an album or person is also selected. A tag on its own reports an error.
 
 ### Other options
 
+- **Photo Orientation**: show only landscape or only portrait photos, judged by how they are displayed after rotation. Square photos count as both; photos whose size Immich doesn't know are skipped. If nothing fits, the plugin reports an error.
 - **Random Order**: when off, photos are shown one after another by date taken, starting over at the end.
 - **Use Previews**: downloads Immich's smaller preview image instead of the original. Faster, but may look slightly softer on large displays. Captions then come only from the Immich description, not from IPTC metadata.
 - Edits made in Immich are shown (Immich 2.5 or newer).

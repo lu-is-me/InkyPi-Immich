@@ -2,6 +2,7 @@ import json
 import logging
 import re
 from io import BytesIO
+from itertools import product
 from pathlib import Path
 from random import choice
 import requests
@@ -30,6 +31,24 @@ def normalize_base_url(raw: str | None) -> str:
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", v):
         return v
     return "http://" + v
+
+def parse_person_names(raw: str | None) -> list[str]:
+    """Split the person setting (one name per line), dropping duplicates."""
+    names = {n.strip().casefold(): n.strip() for n in (raw or "").splitlines() if n.strip()}
+    return list(names.values())
+
+def matches_orientation(asset: dict, orientation: str) -> bool:
+    """Whether a photo is "landscape" or "portrait" as displayed. Square photos match both."""
+    width, height = asset.get("width"), asset.get("height")
+    if not (width and height):
+        # Older Immich versions only report the size before EXIF rotation
+        exif = asset.get("exifInfo") or {}
+        width, height = exif.get("exifImageWidth"), exif.get("exifImageHeight")
+        if not (width and height):
+            return False
+        if str(exif.get("orientation")) in ("5", "6", "7", "8"):
+            width, height = height, width
+    return width >= height if orientation == "landscape" else height >= width
 
 def fetch_people(session, base_url: str, headers: dict, timeout: int = 10) -> list[dict]:
     """Return all visible people (recognized faces) known to Immich."""
@@ -351,15 +370,17 @@ class ImmichProvider:
 
         return matching_albums[0]["id"]
 
-    def get_assets(self, album_id: str | None = None, tag_id: str | None = None, person_id: str | None = None) -> list[dict]:
+    def get_assets(self, album_id: str | None = None, tag_id: str | None = None, person_ids: tuple[str, ...] = (), with_exif: bool = False) -> list[dict]:
         """Get all images matching every given filter."""
         body = {"type": "IMAGE", "size": 1000}
         if album_id:
             body["albumIds"] = [album_id]
         if tag_id:
             body["tagIds"] = [tag_id]
-        if person_id:
-            body["personIds"] = [person_id]
+        if person_ids:
+            body["personIds"] = list(person_ids)
+        if with_exif:
+            body["withExif"] = True
 
         all_items: list[dict] = []
         page = 1
@@ -395,23 +416,41 @@ class ImmichProvider:
                 return t.get("id")
         return None
 
-    def get_person_ids(self, person_name: str) -> list[str]:
-        """Return every person ID with this name (Immich allows duplicate names)."""
-        wanted = person_name.strip().casefold()
-        people = fetch_people(self.session, self.base_url, self.headers)
-        return [p["id"] for p in people if (p.get("name") or "").strip().casefold() == wanted]
+    def get_person_sets(self, names: list[str], match_all: bool) -> list[tuple[str, ...]]:
+        """
+        Return sets of person IDs; a photo matches if it shows everyone in any one set.
 
-    def find_assets(self, album_id: str | None, tag_id: str | None, person_ids: list[str]) -> list[dict]:
-        """Like get_assets, but matches any of the given person IDs."""
-        if not person_ids:
-            return self.get_assets(album_id, tag_id)
+        Immich allows duplicate names, so each name can stand for several IDs.
+        """
+        people = fetch_people(self.session, self.base_url, self.headers)
+        ids_per_name = []
+        for name in names:
+            wanted = name.casefold()
+            ids = [p["id"] for p in people if (p.get("name") or "").strip().casefold() == wanted]
+            if ids:
+                ids_per_name.append(ids)
+            elif match_all:
+                raise RuntimeError(f"Person '{name}' not found in Immich.")
+            else:
+                logger.warning(f"Person '{name}' not found in Immich, ignoring.")
+
+        if not ids_per_name:
+            raise RuntimeError("None of the selected people were found in Immich.")
+        if match_all:
+            return list(product(*ids_per_name))
+        return [(person_id,) for ids in ids_per_name for person_id in ids]
+
+    def find_assets(self, album_id: str | None, tag_id: str | None, person_sets: list[tuple[str, ...]], with_exif: bool = False) -> list[dict]:
+        """Like get_assets, but matches any of the given sets of people."""
+        if not person_sets:
+            return self.get_assets(album_id, tag_id, with_exif=with_exif)
 
         # Immich only matches assets containing *all* personIds, so query
-        # each ID separately and merge the results.
+        # each set separately and merge the results.
         assets = {
             a["id"]: a
-            for person_id in person_ids
-            for a in self.get_assets(album_id, tag_id, person_id)
+            for person_ids in person_sets
+            for a in self.get_assets(album_id, tag_id, person_ids, with_exif)
         }
         return list(assets.values())
 
@@ -444,7 +483,7 @@ class ImmichProvider:
             logger.error(f"Failed to fetch raw bytes from {asset_url}: {e}")
             return None
 
-    def get_image(self, album: str | None, dimensions: tuple[int, int], resize: bool = True, tag_filter: str | None = None, show_captions: bool = False, person_filter: str | None = None, randomize: bool = True, use_previews: bool = False) -> Image.Image | None:
+    def get_image(self, album: str | None, dimensions: tuple[int, int], resize: bool = True, tag_filter: str | None = None, show_captions: bool = False, person_names: list[str] | None = None, match_all_people: bool = False, orientation: str | None = None, randomize: bool = True, use_previews: bool = False) -> Image.Image | None:
         try:
             album_id = self.get_album_id(album) if album else None
         except Exception as e:
@@ -452,47 +491,57 @@ class ImmichProvider:
             return None
 
         assets = None
-        person_ids: list[str] = []
+        person_names = person_names or []
+        person_sets: list[tuple[str, ...]] = []
 
         # Unlike tags, a person filter never falls back to unfiltered photos:
         # that would silently show pictures of other people.
-        if person_filter:
+        if person_names:
             try:
-                person_ids = self.get_person_ids(person_filter)
+                person_sets = self.get_person_sets(person_names, match_all_people)
             except Exception as e:
-                logger.error(f"Error looking up person '{person_filter}': {e}")
-                return None
-            if not person_ids:
-                logger.error(f"Person '{person_filter}' not found in Immich.")
+                logger.error(f"Error looking up people {person_names}: {e}")
                 return None
 
         if tag_filter:
             try:
                 tag_id = self.get_tag_id(tag_filter)
                 if tag_id:
-                    assets = self.find_assets(album_id, tag_id, person_ids)
+                    assets = self.find_assets(album_id, tag_id, person_sets, with_exif=bool(orientation))
                     if not assets:
-                        logger.warning(f"No assets matched tag '{tag_filter}', falling back to unfiltered.")
+                        logger.warning(f"No assets matched tag '{tag_filter}', ignoring the tag.")
                 else:
-                    logger.warning(f"Tag '{tag_filter}' not found, falling back to unfiltered.")
+                    logger.warning(f"Tag '{tag_filter}' not found, ignoring the tag.")
             except Exception as e:
                 logger.error(f"Error applying tag filter '{tag_filter}': {e}")
 
-        if not assets:
+        # Without an album or person, ignoring the tag would mean showing the whole library
+        if not assets and (album_id or person_sets):
             try:
-                assets = self.find_assets(album_id, None, person_ids)
+                assets = self.find_assets(album_id, None, person_sets, with_exif=bool(orientation))
             except Exception as e:
                 logger.error(f"Error retrieving assets from {self.base_url}: {e}")
                 return None
 
         if not assets:
-            logger.error(f"No assets found (album='{album or 'any'}', person='{person_filter or 'any'}')")
+            logger.error(f"No assets found (album='{album or 'any'}', tag='{tag_filter or 'any'}', people={person_names or 'any'})")
             return None
+
+        if orientation:
+            assets = [a for a in assets if matches_orientation(a, orientation)]
+            if not assets:
+                logger.error(f"None of the matching assets are in {orientation} format.")
+                return None
 
         if randomize:
             selected_asset = choice(assets)
         else:
-            cursor_key = json.dumps([album_id, (person_filter or "").casefold(), (tag_filter or "").casefold()])
+            selection = [album_id, "\n".join(sorted(n.casefold() for n in person_names)), (tag_filter or "").casefold()]
+            if match_all_people and len(person_names) > 1:
+                selection.append("all")
+            if orientation:
+                selection.append(orientation)
+            cursor_key = json.dumps(selection)
             selected_asset = next_in_order(assets, cursor_key)
         asset_id = selected_asset["id"]
         original_url = f"{self.base_url}/api/assets/{asset_id}/original"
@@ -606,11 +655,15 @@ class Immich(BasePlugin):
                     raise RuntimeError("Immich URL is required.")
 
                 album = (settings.get("album") or "").strip() or None
-                person_filter = (settings.get("personFilter") or "").strip() or None
-                if not album and not person_filter:
-                    raise RuntimeError("Album name or person is required.")
-
                 tag_filter = (settings.get("tagFilter") or "").strip() or None
+                person_names = parse_person_names(settings.get("personFilter"))
+                if not (album or tag_filter or person_names):
+                    raise RuntimeError("Select at least one album, tag or person.")
+
+                # Not "orientation", which is the display's own setting
+                photo_orientation = settings.get("photoOrientation")
+                if photo_orientation not in ("landscape", "portrait"):
+                    photo_orientation = None
 
                 provider = ImmichProvider(url, key, self.image_loader)
                 img = provider.get_image(
@@ -619,7 +672,9 @@ class Immich(BasePlugin):
                     resize=not use_padding,
                     tag_filter=tag_filter,
                     show_captions=show_captions,
-                    person_filter=person_filter,
+                    person_names=person_names,
+                    match_all_people=settings.get("personMatch") == "all",
+                    orientation=photo_orientation,
                     randomize=randomize,
                     use_previews=use_previews
                 )
