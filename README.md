@@ -7,8 +7,7 @@ Display photos from Immich on InkyPi, selected by album, tag, people or any comb
 - Connects to an Immich server with a Base URL and API key
 - Loads album names dynamically
 - Loads tag suggestions dynamically
-- Select photos by album, tag, people (faces recognized by Immich), or any combination of these
-- Select several people, matching photos with any of them or all of them together
+- Select photos by albums, tags and people (faces recognized by Immich), combined freely with AND / OR
 - Optionally show only landscape or only portrait photos
 - Optional caption overlay from:
   - IPTC image metadata
@@ -47,9 +46,9 @@ inkypi plugin install immich https://github.com/doowylloh88/immich
     
 2.  The plugin validates the URL and loads available albums & tags
     
-3.  Select an album, a tag, one or more people, or a combination (at least one is required)
+3.  Add one or more conditions: an album, a tag or a person
     
-4.  With several people, choose **Any of them** or **All together**
+4.  Choose **AND** or **OR** between the conditions
     
 5.  Optionally enable captions
     
@@ -59,16 +58,21 @@ inkypi plugin install immich https://github.com/doowylloh88/immich
 
 ### Selecting photos
 
-- Photos must match every field you fill in. Leave the album blank to search all photos.
-- Pick a name in the **People** field to add it, and click a name to remove it again.
-- **Any of them** shows photos with at least one of the people; **All together** only shows photos with everyone in them (others may be in the photo too).
+Each condition is an album, a tag or a person, joined to the one above it with **AND** or **OR**:
+
+- `person A AND person B`: photos showing both (others may be in the photo too)
+- `album B OR album C`: photos from either album
+- `person A AND album B OR tag C`: photos of A in album B, plus all photos tagged C
+
+**AND** is applied before **OR**, so the last example means `(person A AND album B) OR tag C`. The line below the conditions shows how they are grouped. To get `person A AND (album B OR album C)`, write it out as `person A AND album B OR person A AND album C`.
+
 - Only people you have named in Immich (and not hidden) are available.
-- If no photos match the people, the plugin reports an error rather than showing unrelated photos.
-- If a tag matches nothing, it is ignored when an album or person is also selected. A tag on its own reports an error.
+- A name that Immich doesn't know matches nothing. If no photos match at all, the plugin reports an error rather than showing unrelated photos.
+- Selections saved with an earlier version are converted automatically.
 
 ### Other options
 
-- **Photo Orientation**: show only landscape or only portrait photos, judged by how they are displayed after rotation. Square photos count as both; photos whose size Immich doesn't know are skipped. If nothing fits, the plugin reports an error.
+- **Photo Orientation**: show only landscape or only portrait photos, or **Match display** to follow the orientation set in InkyPi. Photos are judged by how they are displayed after rotation. Square photos count as both; photos whose size Immich doesn't know are skipped. If nothing fits, the plugin reports an error.
 - **Random Order**: when off, photos are shown one after another by date taken, starting over at the end.
 - **Use Previews**: downloads Immich's smaller preview image instead of the original. Faster, but may look slightly softer on large displays. Captions then come only from the Immich description, not from IPTC metadata.
 - Edits made in Immich are shown (Immich 2.5 or newer).

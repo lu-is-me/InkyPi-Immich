@@ -16,64 +16,25 @@
     spellcheck="false"
     >
 
-    <label for="album" class="form-label">Album Name:</label>
-    <input
-      type="text"
-      id="album"
-      name="album"
-      placeholder="Optional, type or select an album..."
-      class="form-input"
-      list="albumSuggestions"
-      autocomplete="off"
-      readonly
-    >
-    <datalist id="albumSuggestions"></datalist>
-</div>
-
-<div class="form-group" style="display:flex; align-items:center; gap:10px;">
-  <label for="tagFilter" class="form-label" style="margin:0; white-space:nowrap;">Tag Filter:</label>
-  <input
-    type="text"
-    id="tagFilter"
-    name="tagFilter"
-    placeholder="Optional tag filter..."
-    class="form-input"
-    list="tagSuggestions"
-    autocomplete="off"
-    readonly
-    style="flex:1; margin:0;"
-  >
-  <datalist id="tagSuggestions"></datalist>
 </div>
 
 <div class="form-group">
-  <div style="display:flex; align-items:center; gap:10px;">
-    <label for="personInput" class="form-label" style="margin:0; white-space:nowrap;">People:</label>
-    <input
-      type="text"
-      id="personInput"
-      placeholder="Optional, add one or more people..."
-      class="form-input"
-      list="personSuggestions"
-      autocomplete="off"
-      readonly
-      style="flex:1; margin:0;"
-    >
-    <datalist id="personSuggestions"></datalist>
-    <select id="personMatch" name="personMatch" class="form-input" aria-label="How to match several people" style="width:auto; margin:0;">
-      <option value="any">Any of them</option>
-      <option value="all">All together</option>
-    </select>
-  </div>
-  <div id="personChips" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;"></div>
-  <!-- One name per line -->
-  <input type="hidden" id="personFilter" name="personFilter">
+  <label class="form-label">Show photos matching:</label>
+  <div id="filterRows"></div>
+  <button type="button" id="addFilter" style="padding:6px 12px; border:1px solid currentColor; border-radius:6px; background:transparent; color:inherit; cursor:pointer;">+ Add condition</button>
+  <div id="filterSummary" aria-live="polite" style="margin-top:6px; font-size:0.9em; opacity:0.8;"></div>
+  <!-- JSON: groups of conditions, "and" within a group and "or" between groups -->
+  <input type="hidden" id="filters" name="filters">
+  <datalist id="albumSuggestions"></datalist>
+  <datalist id="tagSuggestions"></datalist>
+  <datalist id="personSuggestions"></datalist>
 </div>
 
 <div class="form-group" style="display:flex; align-items:center; gap:10px;">
   <label for="photoOrientation" class="form-label" style="margin:0; white-space:nowrap;">Photo Orientation:</label>
   <select id="photoOrientation" name="photoOrientation" class="form-input" style="width:auto; margin:0;">
     <option value="any">Landscape and portrait</option>
+    <option value="display">Match display</option>
     <option value="landscape">Landscape only</option>
     <option value="portrait">Portrait only</option>
   </select>
@@ -201,10 +162,7 @@ function _lsWrite(obj) {
 
 function _saveAllSettings() {
   const s = _lsRead();
-  s.album = document.getElementById("album").value;
-  s.tagFilter = document.getElementById("tagFilter").value;
-  s.personFilter = document.getElementById("personFilter").value;
-  s.personMatch = document.getElementById("personMatch").value;
+  s.filters = document.getElementById("filters").value;
   s.photoOrientation = document.getElementById("photoOrientation").value;
   s.usePreviews = document.getElementById("usePreviews").checked;
   s.showCaptions = document.getElementById("showCaptions").checked;
@@ -279,80 +237,134 @@ function toggleCollapsible(button) {
   icon.textContent = content.style.display === "block" ? "▲" : "▼";
 }
 
-  function setAlbumEnabled(enabled) {
-    const album = document.getElementById("album");
-    if (album) album.readOnly = !enabled;
+  // One entry per row; "join" links a row to the one above it
+  let _filterRows = [];
+  let _filtersEnabled = false;
+
+  function setFiltersEnabled(enabled) {
+    _filtersEnabled = enabled;
+    document.querySelectorAll("#filterRows input").forEach(el => { el.readOnly = !enabled; });
   }
 
-  function setTagEnabled(enabled) {
-    const tag = document.getElementById("tagFilter");
-    if (tag) tag.readOnly = !enabled;
+  // "and" binds tighter than "or", so each "or" starts a new group
+  function filterGroups() {
+    const groups = [];
+    _filterRows.forEach(row => {
+      const name = row.name.trim();
+      if (groups.length === 0 || row.join === "or") groups.push([]);
+      if (name) groups[groups.length - 1].push({ type: row.type, name });
+    });
+    return groups.filter(g => g.length > 0);
   }
 
-  function setPersonEnabled(enabled) {
-    const person = document.getElementById("personInput");
-    if (person) person.readOnly = !enabled;
-  }
-
-  let _people = [];
-
-  function addPerson(name) {
-    name = name.trim();
-    if (name && !_people.some(p => p.toLowerCase() === name.toLowerCase())) _people.push(name);
-  }
-
-  // Text still in the input counts as selected too, so it isn't lost on save
-  function syncPeople() {
-    const pending = document.getElementById("personInput").value.trim();
-    document.getElementById("personFilter").value = _people.concat(pending || []).join("\n");
+  function syncFilters() {
+    const groups = filterGroups();
+    document.getElementById("filters").value = JSON.stringify(groups);
+    document.getElementById("filterSummary").textContent = groups.length === 0
+      ? "Select at least one album, tag or person."
+      : groups.map(g => {
+          const text = g.map(c => `${c.type} "${c.name}"`).join(" AND ");
+          return groups.length > 1 && g.length > 1 ? `(${text})` : text;
+        }).join(" OR ");
     _saveAllSettings();
   }
 
-  function renderPeople() {
-    const chips = document.getElementById("personChips");
-    chips.innerHTML = "";
-    _people.forEach(name => {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.textContent = `${name} ✕`;
-      chip.title = `Remove ${name}`;
-      chip.style.cssText = "padding:4px 10px; border:1px solid currentColor; border-radius:12px; background:transparent; color:inherit; cursor:pointer;";
-      chip.addEventListener("click", () => {
-        _people = _people.filter(p => p !== name);
-        renderPeople();
-        syncPeople();
+  function makeSelect(options, value, label, onChange) {
+    const select = document.createElement("select");
+    select.className = "form-input";
+    select.style.cssText = "width:auto; margin:0;";
+    select.setAttribute("aria-label", label);
+    Object.entries(options).forEach(([val, text]) => {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = text;
+      select.appendChild(opt);
+    });
+    select.value = value;
+    select.addEventListener("change", () => onChange(select.value));
+    return select;
+  }
+
+  function renderFilters() {
+    const container = document.getElementById("filterRows");
+    container.innerHTML = "";
+    _filterRows.forEach((row, i) => {
+      const line = document.createElement("div");
+      line.style.cssText = "display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px;";
+
+      if (i > 0) {
+        line.appendChild(makeSelect({ and: "AND", or: "OR" }, row.join, "Combine with the condition above", val => {
+          row.join = val;
+          syncFilters();
+        }));
+      }
+
+      const input = document.createElement("input");
+      line.appendChild(makeSelect({ album: "Album", tag: "Tag", person: "Person" }, row.type, "Condition type", val => {
+        row.type = val;
+        row.name = input.value = "";
+        input.setAttribute("list", `${val}Suggestions`);
+        syncFilters();
+      }));
+
+      input.type = "text";
+      input.className = "form-input";
+      input.style.cssText = "flex:1; min-width:140px; margin:0;";
+      input.placeholder = "Type or select a name...";
+      input.autocomplete = "off";
+      input.setAttribute("aria-label", "Name");
+      input.setAttribute("list", `${row.type}Suggestions`);
+      input.value = row.name;
+      input.readOnly = !_filtersEnabled;
+      input.addEventListener("input", () => { row.name = input.value; syncFilters(); });
+      input.addEventListener("keydown", e => { if (e.key === "Enter") e.preventDefault(); });
+      line.appendChild(input);
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "✕";
+      remove.title = "Remove condition";
+      remove.style.cssText = "padding:4px 10px; border:1px solid currentColor; border-radius:6px; background:transparent; color:inherit; cursor:pointer;";
+      remove.addEventListener("click", () => {
+        // If this row started a group, the next row takes over that role
+        const next = _filterRows[i + 1];
+        if (next && row.join === "or") next.join = "or";
+        _filterRows.splice(i, 1);
+        if (_filterRows.length === 0) _filterRows.push({ join: "and", type: "album", name: "" });
+        renderFilters();
+        syncFilters();
       });
-      chips.appendChild(chip);
+      line.appendChild(remove);
+      container.appendChild(line);
     });
   }
 
-  function commitPersonInput() {
-    const input = document.getElementById("personInput");
-    addPerson(input.value);
-    input.value = "";
-    renderPeople();
-    syncPeople();
+  function savedFilterGroups(source) {
+    if (source.filters) {
+      try { return JSON.parse(source.filters); } catch { return []; }
+    }
+    // Settings saved before conditions could be combined freely
+    const base = [{ type: "album", name: source.album || "" }, { type: "tag", name: source.tagFilter || "" }].filter(c => c.name);
+    const people = (source.personFilter || "").split(/\r?\n/).filter(n => n.trim()).map(name => ({ type: "person", name }));
+    if (people.length > 0 && source.personMatch !== "all") return people.map(p => [...base, p]);
+    return [[...base, ...people]];
   }
 
-  function setupPeople() {
-    document.getElementById("personFilter").value.split(/\r?\n/).forEach(addPerson);
-    renderPeople();
-
-    const input = document.getElementById("personInput");
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); commitPersonInput(); }
-    });
-    input.addEventListener("input", (e) => {
-      // Picking a suggestion: no inputType in Chrome, a replacement in Firefox
-      const picked = !e.inputType || e.inputType === "insertReplacementText";
-      const known = [...document.getElementById("personSuggestions").options].some(o => o.value === input.value);
-      if (picked && known) commitPersonInput();
-      else syncPeople();
+  function setupFilters(source) {
+    _filterRows = savedFilterGroups(source).flatMap(group =>
+      group.map((c, i) => ({ join: i === 0 ? "or" : "and", type: c.type, name: c.name })));
+    if (_filterRows.length === 0) _filterRows.push({ join: "and", type: "album", name: "" });
+    renderFilters();
+    syncFilters();
+    document.getElementById("addFilter").addEventListener("click", () => {
+      const last = _filterRows[_filterRows.length - 1];
+      _filterRows.push({ join: "and", type: last.type, name: "" });
+      renderFilters();
+      syncFilters();
     });
   }
 
   async function loadPeople(baseUrl) {
-    const personEl = document.getElementById("personInput");
     try {
       const res = await fetch(`/plugin/immich/immich_people?base_url=${encodeURIComponent(baseUrl)}`, { cache: "no-store" });
       const data = await res.json().catch(() => null);
@@ -366,7 +378,6 @@ function toggleCollapsible(button) {
       });
     } catch (e) {
       console.error("Failed to load people:", e);
-      personEl.placeholder = e.message;
     }
   }
 
@@ -397,24 +408,20 @@ function toggleCollapsible(button) {
     if (!normalized) {
       _lastValidatedUrl = null;
       _isUrlValid = false;
-      setAlbumEnabled(false);
-      setTagEnabled(false);
-      setPersonEnabled(false);
+      setFiltersEnabled(false);
       return false;
     }
 
     if (urlEl.value.trim() !== normalized) urlEl.value = normalized;
 
     if (_lastValidatedUrl === normalized) {
-      if (_isUrlValid) { setAlbumEnabled(true); setTagEnabled(true); setPersonEnabled(true); }
+      if (_isUrlValid) setFiltersEnabled(true);
       return _isUrlValid;
     }
 
     if (_inFlight) return _isUrlValid;
     _inFlight = true;
-    setAlbumEnabled(false);
-    setTagEnabled(false);
-    setPersonEnabled(false);
+    setFiltersEnabled(false);
 
     try {
       const controller = new AbortController();
@@ -440,10 +447,8 @@ function toggleCollapsible(button) {
           opt.value = a.name;
           datalistAl.appendChild(opt);
         });
-        setAlbumEnabled(true);
-
         // Enable even if suggestions fail to load, so a name can still be typed
-        setPersonEnabled(true);
+        setFiltersEnabled(true);
         loadPeople(normalized);
 
         try {
@@ -457,7 +462,6 @@ function toggleCollapsible(button) {
               opt.value = tag;
               datalist.appendChild(opt);
             });
-            setTagEnabled(true);
           }
         } catch (e) { console.error("Failed to load tags:", e); }
 
@@ -467,9 +471,7 @@ function toggleCollapsible(button) {
       _lastValidatedUrl = normalized;
       _isUrlValid = false;
       if (showAlertOnError) alert((data && data.error) || "Please enter a valid Immich Base URL.");
-      setAlbumEnabled(false);
-      setTagEnabled(false);
-      setPersonEnabled(false);
+      setFiltersEnabled(false);
       return false;
 
     } catch (error) {
@@ -477,9 +479,7 @@ function toggleCollapsible(button) {
       _lastValidatedUrl = normalized;
       _isUrlValid = false;
       if (showAlertOnError) alert("Please enter a valid Immich Base URL.");
-      setAlbumEnabled(false);
-      setTagEnabled(false);
-      setPersonEnabled(false);
+      setFiltersEnabled(false);
       return false;
     } finally {
       _inFlight = false;
@@ -487,9 +487,7 @@ function toggleCollapsible(button) {
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    setAlbumEnabled(false);
-    setTagEnabled(false);
-    setPersonEnabled(false);
+    setFiltersEnabled(false);
 
     let backgroundOption = "blur";
 
@@ -514,12 +512,7 @@ function toggleCollapsible(button) {
     // localStorage only fills in when there is no instance yet.
     const isInstance = typeof loadPluginSettings !== "undefined" && loadPluginSettings;
     const source = (isInstance ? pluginSettings : saved) || {};
-    ["album", "tagFilter", "personFilter"].forEach(id => {
-      document.getElementById(id).value = source[id] || "";
-    });
-    document.getElementById("personMatch").value = source.personMatch === "all" ? "all" : "any";
     document.getElementById("photoOrientation").value = source.photoOrientation || "any";
-    setupPeople();
     document.getElementById("usePreviews").checked = String(source.usePreviews) === "true";
     document.getElementById("randomize").checked =
       String(isInstance ? source.randomize : source.randomOrder) !== "false";
@@ -572,8 +565,10 @@ function toggleCollapsible(button) {
     const bgRadio = document.querySelector(`input[name="backgroundOption"][value="${backgroundOption}"]`);
     if (bgRadio) bgRadio.checked = true;
 
+    setupFilters(source);
+
     // Auto-save on any change
-    ["album", "tagFilter", "personMatch", "photoOrientation", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
+    ["photoOrientation", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener("change", _saveAllSettings);
