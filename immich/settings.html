@@ -141,9 +141,6 @@
 <script>
 const LS_KEY_IMMICH = "immich_ui_settings_v1";
 
-// System defaults passed from backend
-const systemDefaults = {{ system_image_settings | tojson }};
-
 // Full LUT data passed from backend
 const lutData = {{ lut_data | tojson }};
 
@@ -218,8 +215,8 @@ if (!lutName) {
     if (lut) {
       const sliders = lut.sliders || {};
       ["saturation", "brightness", "contrast", "sharpness"].forEach(id => {
-        // Use LUT slider value if present, otherwise system default
-        const val = (id in sliders) ? sliders[id] : (systemDefaults[id] || 1.0);
+        // Use LUT slider value if present, otherwise neutral
+        const val = (id in sliders) ? sliders[id] : 1.0;
         setSlider(id, val);
       });
     }
@@ -544,18 +541,18 @@ function toggleCollapsible(button) {
       // LUT is selected — set sliders from LUT values and lock
       const sliders = lutData[savedLut].sliders || {};
       ["saturation", "brightness", "contrast", "sharpness"].forEach(id => {
-        const val = (id in sliders) ? sliders[id] : (systemDefaults[id] || 1.0);
+        const val = (id in sliders) ? sliders[id] : 1.0;
         setSlider(id, val);
       });
       setSlidersLocked(true);
     } else {
-      // No LUT — restore sliders from localStorage or system defaults
+      // No LUT — restore sliders from localStorage
       ["saturation", "brightness", "contrast", "sharpness"].forEach(id => {
         let val;
         if (typeof saved[id] === "number") {
           val = saved[id];
         } else {
-          val = systemDefaults[id] || 1.0;
+          val = 1.0;
         }
         setSlider(id, val);
       });

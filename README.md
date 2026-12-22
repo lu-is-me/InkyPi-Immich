@@ -77,6 +77,19 @@ Each condition is an album, a tag or a person, joined to the one above it with *
 - **Use Previews**: downloads Immich's smaller preview image instead of the original. Faster, but may look slightly softer on large displays. Captions then come only from the Immich description, not from IPTC metadata.
 - Edits made in Immich are shown (Immich 2.5 or newer).
 
+### Best results on Spectra 6 displays
+
+- Choose the **Spectra 6 Photo** color preset. It evens out the exposure of each photo, keeps detail in the highlights and dithers only once, using colors close to the real inks.
+- In InkyPi's own settings, set saturation, brightness, contrast and sharpness to 1.0. InkyPi applies them on top of this plugin's adjustments, which can undo the clean dithering. Earlier versions of this plugin overwrote these settings, so check them once after updating.
+- To fine-tune the preset, edit `spectra_photo` in `lut.json`:
+  - `auto_tone`: strength of the exposure correction, from 0 (off) to 1
+  - `sliders`: saturation, brightness, contrast and sharpness
+  - `palette`: how the inks look on your panel
+  - `compress`: 1 maps white to the panel's white, to keep detail in the highlights
+  - `boost`: 0 turns off the extra contrast and saturation that palette presets otherwise add
+
+Presets with a palette are made for Pimoroni's Spectra 6 displays. On other displays, colors may be dithered twice.
+
 ## Caveats
 
 - To be recognized, the caption text must contain square brackets
@@ -84,5 +97,4 @@ Each condition is an album, a tag or a person, joined to the one above it with *
 - Captions / Keywords and tags can be entered either in Immich or using your favorite photo editor (IPTC)
 - The LUTs or more like color presets can be edited in the lut.json file
 - Some of the presets are based on [Inky Photo Frame ](https://github.com/mehdi7129) I highly suggest you tweak them based on your Spectra6's screen
-- The sliders for saturation, brightness, etc. will carry over to the main settings screen, but they will not be saved. I haven’t found a way around that yet. They also do not seem to affect other modules
 - Speaking of sliding, this plug-in was 100% created using vibe- coding & a lot of yelling at ChatGPT.  An actual coder should take over the project to maintain it

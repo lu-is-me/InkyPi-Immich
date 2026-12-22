@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import re
 from io import BytesIO
 from itertools import product
@@ -21,6 +22,14 @@ logger = logging.getLogger(__name__)
 FONT_PATH = Path(__file__).parent / "OpenSans-VariableFont_wdth,wght.ttf"
 LUT_FILE = Path(__file__).parent / "lut.json"
 CURSOR_FILE = Path(__file__).parent / "asset_cursor.json"
+INK_NAMES = ("black", "white", "yellow", "red", "blue", "green")
+ENHANCEMENTS = ("saturation", "brightness", "contrast", "sharpness")
+
+# The Spectra 6 palettes of Pimoroni's Inky driver, in the order of INK_NAMES.
+# The driver blends them according to InkyPi's "Inky saturation" setting.
+PURE_INKS = ((0, 0, 0), (255, 255, 255), (255, 255, 0), (255, 0, 0), (0, 0, 255), (0, 255, 0))
+MEASURED_INKS = ((0, 0, 0), (161, 164, 165), (208, 190, 71), (156, 72, 75), (61, 59, 94), (58, 91, 70))
+
 CAPTION_PATTERN = re.compile(r"\[([^\]]+)\]")
 
 def normalize_base_url(raw: str | None) -> str:
@@ -166,54 +175,77 @@ def apply_channel_adjust(img: Image.Image, channel_adjust: dict) -> Image.Image:
 
     return Image.merge("RGB", (r, g, b))
 
-def apply_palette_quantize(img: Image.Image, palette: dict) -> Image.Image:
-    """Quantize image to a custom color palette using Floyd-Steinberg dithering."""
-    if img.mode != "RGB":
-        img = img.convert("RGB")
+def apply_auto_tone(img: Image.Image, strength: float) -> Image.Image:
+    """Stretch a photo to the full tonal range and even out its exposure."""
+    img = img.convert("RGB")
+    sample = img.convert("L")
+    sample.thumbnail((256, 256))
+    levels = sorted(sample.tobytes())
 
-    # Pre-process: boost contrast and saturation for better palette mapping
-    img = ImageEnhance.Contrast(img).enhance(1.2)
-    img = ImageEnhance.Color(img).enhance(1.3)
+    # Ignore the extreme 0.5%, and limit the stretch so that photos which are
+    # meant to be dark, bright or hazy aren't distorted
+    low = min(levels[int(len(levels) * 0.005)], 40)
+    high = max(levels[int((len(levels) - 1) * 0.995)], 190)
+    median = (levels[len(levels) // 2] - low) / (high - low)
+    median = min(max(median, 0.05), 0.95)
 
-    # Build palette data from the color dict
-    palette_colors = []
-    for color_name in ("black", "white", "red", "yellow", "green", "blue"):
-        rgb = palette.get(color_name)
+    # The gamma that would bring the median to a mid-tone, within reason
+    gamma = min(max(math.log(0.45) / math.log(median), 0.6), 1.3)
+    gamma = 1 + (gamma - 1) * strength
+
+    curve = [round(255 * min(max((v - low) / (high - low), 0), 1) ** gamma) for v in range(256)]
+    return img.point(curve * 3)
+
+def get_driver_inks(device_config) -> dict[str, tuple[int, int, int]]:
+    """Return the exact RGB value that the display driver uses for each ink."""
+    saturation = 0.0
+    if device_config.get_config("display_type", default="inky") == "inky":
+        image_settings = device_config.get_config("image_settings") or {}
+        saturation = float(image_settings.get("inky_saturation", 0.5))
+    # Computed just like in the driver, as the values have to match exactly
+    return {
+        name: tuple(int(m * saturation + p * (1.0 - saturation)) for m, p in zip(measured, pure))
+        for name, measured, pure in zip(INK_NAMES, MEASURED_INKS, PURE_INKS)
+    }
+
+def apply_palette_quantize(img: Image.Image, lut: dict, driver_inks: dict) -> Image.Image:
+    """
+    Dither an image to the preset's palette using Floyd-Steinberg dithering.
+
+    The preset's palette says how the inks look. The result uses the driver's
+    own values for these inks instead, so that the driver doesn't dither again.
+    """
+    img = img.convert("RGB")
+
+    # Several inks may share a color in the preset, the first one is used
+    inks: dict[tuple, str] = {}
+    for name in INK_NAMES:
+        rgb = lut["palette"].get(name)
         if rgb and len(rgb) == 3:
-            palette_colors.extend(rgb)
-
-    if not palette_colors:
+            inks.setdefault(tuple(rgb), name)
+    if not inks:
         logger.warning("No valid palette colors found, skipping quantization.")
         return img
 
-    # Pad palette to 256 colors (PIL requirement: 768 bytes)
-    while len(palette_colors) < 768:
-        palette_colors.extend([0, 0, 0])
+    # Pre-process: boost contrast and saturation for better palette mapping
+    if lut.get("boost", True):
+        img = ImageEnhance.Contrast(img).enhance(1.2)
+        img = ImageEnhance.Color(img).enhance(1.3)
 
-    # Create palette image
+    # Map white to the panel's white, so that highlights keep their detail
+    if lut.get("compress") and "white" in lut["palette"]:
+        img = img.point([round(v * white / 255) for white in lut["palette"]["white"] for v in range(256)])
+
+    # Fill up the palette with a repeated color, so that no others can be picked
+    names = list(inks.values())
+    names += names[:1] * (256 - len(names))
+    colors = list(inks) + list(inks)[:1] * (256 - len(inks))
+
     palette_img = Image.new("P", (1, 1))
-    palette_img.putpalette(palette_colors)
-
-    # Quantize with Floyd-Steinberg dithering
+    palette_img.putpalette([c for rgb in colors for c in rgb])
     img = img.quantize(palette=palette_img, dither=Image.Dither.FLOYDSTEINBERG)
-    img = img.convert("RGB")
-
-    return img
-
-def apply_lut(img: Image.Image, lut: dict) -> Image.Image:
-    """Apply LUT color adjustments to an image."""
-    # Step 1: Apply channel adjustments (red/green/blue multipliers)
-    channel_adjust = lut.get("channel_adjust")
-    if channel_adjust:
-        img = apply_channel_adjust(img, channel_adjust)
-
-    # Step 2: Apply palette quantization if enabled
-    palette = lut.get("palette")
-    quantize = lut.get("quantize", 0)
-    if palette and quantize:
-        img = apply_palette_quantize(img, palette)
-
-    return img
+    img.putpalette([c for name in names for c in driver_inks[name]])
+    return img.convert("RGB")
 
 def extract_iptc_caption_from_bytes(data: bytes) -> str | None:
     try:
@@ -551,23 +583,6 @@ class Immich(BasePlugin):
             "service": "Immich",
             "expected_key": "IMMICH_KEY",
         }
-        # Pass current system image settings to the template
-        from flask import current_app
-        device_config = current_app.config.get("DEVICE_CONFIG")
-        if device_config:
-            img_settings = device_config.get_config("image_settings") or {}
-            template_params["system_image_settings"] = {
-                "saturation": img_settings.get("saturation", 1.0),
-                "brightness": img_settings.get("brightness", 1.0),
-                "contrast": img_settings.get("contrast", 1.0),
-                "sharpness": img_settings.get("sharpness", 1.0),
-            }
-        else:
-            template_params["system_image_settings"] = {
-                "saturation": 1.0, "brightness": 1.0,
-                "contrast": 1.0, "sharpness": 1.0,
-            }
-
         # Pass LUT options and data to the template
         lut_list = load_lut_list()
         template_params["lut_options"] = [
@@ -634,6 +649,22 @@ class Immich(BasePlugin):
             case _:
                 raise RuntimeError(f"Unsupported album provider: {album_provider}")
 
+        lut = None
+        lut_name = (settings.get("lut") or "").strip()
+        if lut_name:
+            lut = find_lut_by_name(lut_name)
+            if lut:
+                logger.info(f"Applying LUT '{lut_name}'")
+            else:
+                logger.warning(f"LUT '{lut_name}' not found in lut.json")
+        lut = lut or {}
+
+        # Before padding, as the background would distort the measured exposure
+        if lut.get("auto_tone"):
+            if use_padding:
+                img = ImageOps.contain(img, dimensions, method=Image.Resampling.LANCZOS)
+            img = apply_auto_tone(img, float(lut["auto_tone"]))
+
         if use_padding:
             if background_option == "blur":
                 img = pad_image_blur(img, dimensions)
@@ -641,47 +672,24 @@ class Immich(BasePlugin):
                 background_color = ImageColor.getcolor(settings.get("backgroundColor") or "white", img.mode)
                 img = ImageOps.pad(img, dimensions, color=background_color, method=Image.Resampling.LANCZOS)
 
-        # Apply LUT color adjustments (channel adjust, palette quantize)
-        lut = None
-        lut_name = (settings.get("lut") or "").strip()
-        if lut_name:
-            lut = find_lut_by_name(lut_name)
-            if lut:
-                img = apply_lut(img, lut)
-                logger.info(f"Applied LUT '{lut_name}'")
-            else:
-                logger.warning(f"LUT '{lut_name}' not found in lut.json")
+        if lut.get("channel_adjust"):
+            img = apply_channel_adjust(img, lut["channel_adjust"])
 
-        # Merge slider values:
-        # defaults -> LUT sliders -> page/UI settings
-        enhancement_settings = {
-            "saturation": 1.0,
-            "brightness": 1.0,
-            "contrast": 1.0,
-            "sharpness": 1.0,
-        }
-
-        lut_sliders = (lut or {}).get("sliders", {})
-        for k in ("saturation", "brightness", "contrast", "sharpness"):
-            if k in lut_sliders and lut_sliders[k] not in (None, ""):
-                enhancement_settings[k] = float(lut_sliders[k])
-
-        for k in ("saturation", "brightness", "contrast", "sharpness"):
-            if k in settings and settings[k] not in (None, ""):
-                enhancement_settings[k] = float(settings[k])
-
+        # Merge slider values: defaults -> LUT sliders -> page/UI settings
+        enhancement_settings = {}
+        for k in ENHANCEMENTS:
+            values = (settings.get(k), (lut.get("sliders") or {}).get(k), 1.0)
+            enhancement_settings[k] = float(next(v for v in values if v not in (None, "")))
         img = apply_image_enhancement(img, enhancement_settings)
 
-        # Update system image_settings in memory to match what was actually applied
-        current_settings = (device_config.get_config("image_settings") or {}).copy()
-        changed = False
-        for k in ("saturation", "brightness", "contrast", "sharpness"):
-            new_val = enhancement_settings[k]
-            if new_val != current_settings.get(k):
-                current_settings[k] = new_val
-                changed = True
+        # InkyPi applies its own image settings to every plugin's image after this
+        system_settings = device_config.get_config("image_settings") or {}
+        active = {k: system_settings[k] for k in ENHANCEMENTS if float(system_settings.get(k, 1.0)) != 1.0}
+        if active:
+            logger.warning(f"InkyPi's own image settings {active} are applied on top. Set them to 1.0 for best results.")
 
-        if changed:
-            device_config.update_value("image_settings", current_settings)
+        # Must be last, as any later change would make the driver dither again
+        if lut.get("palette") and lut.get("quantize"):
+            img = apply_palette_quantize(img, lut, get_driver_inks(device_config))
 
         return img

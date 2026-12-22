@@ -1,5 +1,25 @@
 [
   {
+    "display name": "Spectra 6 Photo (recommended)",
+    "lut_name": "spectra_photo",
+    "auto_tone": 0.7,
+    "sliders": {
+      "saturation": 1.2,
+      "sharpness": 1.4
+    },
+    "palette": {
+      "black": [0, 0, 0],
+      "white": [208, 209, 210],
+      "yellow": [231, 222, 35],
+      "red": [205, 36, 37],
+      "blue": [30, 29, 174],
+      "green": [29, 173, 35]
+    },
+    "compress": 1,
+    "boost": 0,
+    "quantize": 1
+  },
+  {
     "display name": "Inky Impressions",
     "lut_name": "pimoroni",
     "sliders": {
