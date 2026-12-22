@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 FONT_PATH = Path(__file__).parent / "OpenSans-VariableFont_wdth,wght.ttf"
 LUT_FILE = Path(__file__).parent / "lut.json"
+CURSOR_FILE = Path(__file__).parent / "asset_cursor.json"
 CAPTION_PATTERN = re.compile(r"\[([^\]]+)\]")
 
 def normalize_base_url(raw: str | None) -> str:
@@ -29,6 +30,24 @@ def normalize_base_url(raw: str | None) -> str:
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", v):
         return v
     return "http://" + v
+
+def fetch_people(session, base_url: str, headers: dict, timeout: int = 10) -> list[dict]:
+    """Return all visible people (recognized faces) known to Immich."""
+    people: list[dict] = []
+    page = 1
+    while True:
+        r = session.get(
+            f"{base_url}/api/people",
+            params={"page": page, "size": 1000},
+            headers=headers,
+            timeout=timeout
+        )
+        r.raise_for_status()
+        data = r.json() or {}
+        people.extend(data.get("people") or [])
+        if not data.get("hasNextPage"):
+            return people
+        page += 1
 
 def load_lut_list() -> list[dict]:
     """Load LUT entries from lut.json."""
@@ -49,6 +68,38 @@ def find_lut_by_name(lut_name: str) -> dict | None:
         if entry.get("lut_name") == lut_name:
             return entry
     return None
+
+def load_cursors() -> dict:
+    """Load the last shown position for each album/person/tag selection."""
+    try:
+        if CURSOR_FILE.exists():
+            with CURSOR_FILE.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception as e:
+        logger.error(f"Failed to load {CURSOR_FILE.name}: {e}")
+    return {}
+
+def next_in_order(assets: list[dict], cursor_key: str) -> dict:
+    """Step through assets by date taken, wrapping around at the end."""
+    def position(asset: dict) -> list[str]:
+        return [asset.get("localDateTime") or asset.get("fileCreatedAt") or "", asset["id"]]
+
+    ordered = sorted(assets, key=position)
+    cursors = load_cursors()
+    last = cursors.get(cursor_key)
+
+    # Compare positions rather than looking up the last ID, so that we carry
+    # on from the same place even if that photo has since been removed.
+    selected = next((a for a in ordered if last and position(a) > last), ordered[0])
+
+    cursors[cursor_key] = position(selected)
+    try:
+        with CURSOR_FILE.open("w", encoding="utf-8") as f:
+            json.dump(cursors, f)
+    except Exception as e:
+        logger.error(f"Failed to save {CURSOR_FILE.name}: {e}")
+    return selected
 
 def apply_channel_adjust(img: Image.Image, channel_adjust: dict) -> Image.Image:
     """Apply per-channel brightness multipliers (R/G/B)."""
@@ -140,12 +191,6 @@ def extract_iptc_caption_from_bytes(data: bytes) -> str | None:
 
 def draw_caption(img: Image.Image, caption: str) -> Image.Image:
     font_size = max(12, int(img.height * 0.06))
-    print(
-    f"[Immich Caption] original image size={img.width}x{img.height} | "
-    f"display size={img.width}x{img.height} | "
-    f"font size={font_size} | "
-    f"caption text='{caption}'"
-)
     try:
         font = ImageFont.truetype(str(FONT_PATH), font_size)
         font.set_variation_by_axes([600, 100])
@@ -261,6 +306,32 @@ def immich_tags(plugin_id):
     })
     return jsonify({"ok": True, "tags": out})
 
+@plugin_bp.route("/plugin/<plugin_id>/immich_people", methods=["GET"])
+def immich_people(plugin_id):
+    device_config = current_app.config["DEVICE_CONFIG"]
+
+    base_url = normalize_base_url(request.args.get("base_url"))
+    if not base_url:
+        return jsonify({"ok": False, "error": "Please enter a valid Immich Base URL."}), 400
+
+    key = device_config.load_env_key("IMMICH_KEY")
+    if not key:
+        return jsonify({"ok": False, "error": "Immich API Key not configured."}), 500
+
+    try:
+        people = fetch_people(requests.Session(), base_url, {"x-api-key": key}, timeout=5)
+    except requests.exceptions.HTTPError as e:
+        status = e.response.status_code
+        if status in (401, 403):
+            return jsonify({"ok": False, "error": "Immich API Key needs the person.read permission."}), status
+        return jsonify({"ok": False, "error": "Failed to retrieve Immich people."}), 502
+    except requests.exceptions.RequestException:
+        return jsonify({"ok": False, "error": "Failed to retrieve Immich people."}), 502
+
+    # Faces that haven't been named in Immich can't be selected by name
+    names = {(p.get("name") or "").strip() for p in people} - {""}
+    return jsonify({"ok": True, "people": sorted(names, key=str.lower)})
+
 class ImmichProvider:
     def __init__(self, base_url: str, key: str, image_loader):
         self.base_url = normalize_base_url(base_url)
@@ -280,27 +351,32 @@ class ImmichProvider:
 
         return matching_albums[0]["id"]
 
-    def get_assets(self, album_id: str) -> list[dict]:
+    def get_assets(self, album_id: str | None = None, tag_id: str | None = None, person_id: str | None = None) -> list[dict]:
+        """Get all images matching every given filter."""
+        body = {"type": "IMAGE", "size": 1000}
+        if album_id:
+            body["albumIds"] = [album_id]
+        if tag_id:
+            body["tagIds"] = [tag_id]
+        if person_id:
+            body["personIds"] = [person_id]
+
         all_items: list[dict] = []
-        page_items = [1]
         page = 1
 
-        while page_items:
-            body = {"albumIds": [album_id], "size": 1000, "page": page}
-            r2 = self.session.post(
+        while True:
+            r = self.session.post(
                 f"{self.base_url}/api/search/metadata",
-                json=body,
+                json={**body, "page": page},
                 headers=self.headers,
                 timeout=20
             )
-            r2.raise_for_status()
-            assets_data = r2.json() or {}
-
-            page_items = assets_data.get("assets", {}).get("items", []) or []
+            r.raise_for_status()
+            page_items = (r.json() or {}).get("assets", {}).get("items", []) or []
+            if not page_items:
+                return all_items
             all_items.extend(page_items)
             page += 1
-
-        return all_items
 
     def get_tag_id(self, tag_name: str) -> str | None:
         tag_name = (tag_name or "").strip()
@@ -319,34 +395,25 @@ class ImmichProvider:
                 return t.get("id")
         return None
 
-    def get_assets_by_tag(self, album_id: str, tag_id: str) -> list[dict]:
-        # Get all album assets
-        album_assets = self.get_assets(album_id)
-        album_ids = {a["id"] for a in album_assets}
+    def get_person_ids(self, person_name: str) -> list[str]:
+        """Return every person ID with this name (Immich allows duplicate names)."""
+        wanted = person_name.strip().casefold()
+        people = fetch_people(self.session, self.base_url, self.headers)
+        return [p["id"] for p in people if (p.get("name") or "").strip().casefold() == wanted]
 
-        # Get all assets with the tag
-        tag_assets: list[dict] = []
-        page = 1
+    def find_assets(self, album_id: str | None, tag_id: str | None, person_ids: list[str]) -> list[dict]:
+        """Like get_assets, but matches any of the given person IDs."""
+        if not person_ids:
+            return self.get_assets(album_id, tag_id)
 
-        while True:
-            body = {"tagIds": [tag_id], "size": 1000, "page": page}
-            r = self.session.post(
-                f"{self.base_url}/api/search/metadata",
-                json=body,
-                headers=self.headers,
-                timeout=20
-            )
-            r.raise_for_status()
-            assets_data = r.json() or {}
-
-            page_items = assets_data.get("assets", {}).get("items", []) or []
-            if not page_items:
-                break
-            tag_assets.extend(page_items)
-            page += 1
-
-        # Return only assets that are in both
-        return [a for a in tag_assets if a["id"] in album_ids]
+        # Immich only matches assets containing *all* personIds, so query
+        # each ID separately and merge the results.
+        assets = {
+            a["id"]: a
+            for person_id in person_ids
+            for a in self.get_assets(album_id, tag_id, person_id)
+        }
+        return list(assets.values())
 
     def get_asset_description(self, asset_id: str) -> str | None:
         try:
@@ -377,20 +444,33 @@ class ImmichProvider:
             logger.error(f"Failed to fetch raw bytes from {asset_url}: {e}")
             return None
 
-    def get_image(self, album: str, dimensions: tuple[int, int], resize: bool = True, tag_filter: str | None = None, show_captions: bool = False) -> Image.Image | None:
+    def get_image(self, album: str | None, dimensions: tuple[int, int], resize: bool = True, tag_filter: str | None = None, show_captions: bool = False, person_filter: str | None = None, randomize: bool = True, use_previews: bool = False) -> Image.Image | None:
         try:
-            album_id = self.get_album_id(album)
+            album_id = self.get_album_id(album) if album else None
         except Exception as e:
             logger.error(f"Error retrieving album id from {self.base_url}: {e}")
             return None
 
         assets = None
+        person_ids: list[str] = []
+
+        # Unlike tags, a person filter never falls back to unfiltered photos:
+        # that would silently show pictures of other people.
+        if person_filter:
+            try:
+                person_ids = self.get_person_ids(person_filter)
+            except Exception as e:
+                logger.error(f"Error looking up person '{person_filter}': {e}")
+                return None
+            if not person_ids:
+                logger.error(f"Person '{person_filter}' not found in Immich.")
+                return None
 
         if tag_filter:
             try:
                 tag_id = self.get_tag_id(tag_filter)
                 if tag_id:
-                    assets = self.get_assets_by_tag(album_id, tag_id)
+                    assets = self.find_assets(album_id, tag_id, person_ids)
                     if not assets:
                         logger.warning(f"No assets matched tag '{tag_filter}', falling back to unfiltered.")
                 else:
@@ -400,30 +480,39 @@ class ImmichProvider:
 
         if not assets:
             try:
-                assets = self.get_assets(album_id)
+                assets = self.find_assets(album_id, None, person_ids)
             except Exception as e:
                 logger.error(f"Error retrieving assets from {self.base_url}: {e}")
                 return None
 
         if not assets:
-            logger.error(f"No assets found in album '{album}'")
+            logger.error(f"No assets found (album='{album or 'any'}', person='{person_filter or 'any'}')")
             return None
 
-        selected_asset = choice(assets)
+        if randomize:
+            selected_asset = choice(assets)
+        else:
+            cursor_key = json.dumps([album_id, (person_filter or "").casefold(), (tag_filter or "").casefold()])
+            selected_asset = next_in_order(assets, cursor_key)
         asset_id = selected_asset["id"]
-        asset_url = f"{self.base_url}/api/assets/{asset_id}/original"
+        original_url = f"{self.base_url}/api/assets/{asset_id}/original"
+        # "edited" applies edits made in Immich (2.5+); older servers ignore it
+        if use_previews:
+            asset_url = f"{self.base_url}/api/assets/{asset_id}/thumbnail?size=preview&edited=true"
+        else:
+            asset_url = f"{original_url}?edited=true"
 
         caption = None
         if show_captions:
-            # Step 1: Check IPTC metadata in the image file
-            raw_bytes = self.fetch_raw_bytes(asset_url)
-            if raw_bytes:
-                caption = extract_iptc_caption_from_bytes(raw_bytes)
+            # Step 1: Check Immich database description (cheap, takes priority)
+            caption = self.get_asset_description(asset_id)
 
-            # Step 2: Check Immich database description (overrides IPTC if found)
-            immich_caption = self.get_asset_description(asset_id)
-            if immich_caption:
-                caption = immich_caption
+            # Step 2: Fall back to IPTC metadata, which needs the full original
+            # file. Skipped with previews, whose point is to avoid that download.
+            if not caption and not use_previews:
+                raw_bytes = self.fetch_raw_bytes(original_url)
+                if raw_bytes:
+                    caption = extract_iptc_caption_from_bytes(raw_bytes)
 
             # Truncate to 35 characters
             if caption and len(caption) > 35:
@@ -502,6 +591,9 @@ class Immich(BasePlugin):
         use_padding = settings.get("padImage") == "true"
         background_option = settings.get("backgroundOption", "blur")
         show_captions = settings.get("showCaptions") == "true"
+        use_previews = settings.get("usePreviews") == "true"
+        # Settings saved before this toggle had any effect don't contain "false"
+        randomize = settings.get("randomize") != "false"
 
         match album_provider:
             case "Immich":
@@ -513,9 +605,10 @@ class Immich(BasePlugin):
                 if not url:
                     raise RuntimeError("Immich URL is required.")
 
-                album = settings.get("album")
-                if not album:
-                    raise RuntimeError("Album name is required.")
+                album = (settings.get("album") or "").strip() or None
+                person_filter = (settings.get("personFilter") or "").strip() or None
+                if not album and not person_filter:
+                    raise RuntimeError("Album name or person is required.")
 
                 tag_filter = (settings.get("tagFilter") or "").strip() or None
 
@@ -525,7 +618,10 @@ class Immich(BasePlugin):
                     dimensions,
                     resize=not use_padding,
                     tag_filter=tag_filter,
-                    show_captions=show_captions
+                    show_captions=show_captions,
+                    person_filter=person_filter,
+                    randomize=randomize,
+                    use_previews=use_previews
                 )
                 if not img:
                     raise RuntimeError("Failed to load image, please check logs.")

@@ -8,6 +8,7 @@ Display photos from an Immich album on InkyPi, with optional tag filtering, capt
 - Loads album names dynamically
 - Loads tag suggestions dynamically
 - Optional tag filtering
+- Optional person filtering, using the faces recognized by Immich (within an album or across all photos)
 - Optional caption overlay from:
   - IPTC image metadata
   - Immich asset description
@@ -31,6 +32,8 @@ Display photos from an Immich album on InkyPi, with optional tag filtering, capt
 ```env
 IMMICH_KEY=your_api_key_here
 ```
+   The API key needs these permissions: `album.read`, `tag.read`, `person.read`, `asset.read`, `asset.download`, `asset.view`
+
 3. Install the plugin using the InkyPi CLI, providing the plugin ID & GitHub repository URL:
 
 ```bash
@@ -52,6 +55,18 @@ inkypi plugin install immich https://github.com/doowylloh88/immich
 6.  Optionally choose a LUT / color preset from the drop-down
     
 7.  The plugin fetches an image, processes it, and returns it for display
+
+### Filtering by person
+
+- Select a name in the **Person** field. Clear the album field to search all photos.
+- Only people you have named in Immich (and not hidden) are available.
+- If the person isn't found or has no matching photos, the plugin reports an error rather than showing unrelated photos.
+
+### Other options
+
+- **Random Order**: when off, photos are shown one after another by date taken, starting over at the end.
+- **Use Previews**: downloads Immich's smaller preview image instead of the original. Faster, but may look slightly softer on large displays. Captions then come only from the Immich description, not from IPTC metadata.
+- Edits made in Immich are shown (Immich 2.5 or newer).
 
 ## Caveats
 

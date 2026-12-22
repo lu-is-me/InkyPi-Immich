@@ -25,7 +25,7 @@
       class="form-input"
       list="albumSuggestions"
       autocomplete="off"
-      disabled
+      readonly
     >
     <datalist id="albumSuggestions"></datalist>
 </div>
@@ -40,10 +40,26 @@
     class="form-input"
     list="tagSuggestions"
     autocomplete="off"
-    disabled
+    readonly
     style="flex:1; margin:0;"
   >
   <datalist id="tagSuggestions"></datalist>
+</div>
+
+<div class="form-group" style="display:flex; align-items:center; gap:10px;">
+  <label for="personFilter" class="form-label" style="margin:0; white-space:nowrap;">Person:</label>
+  <input
+    type="text"
+    id="personFilter"
+    name="personFilter"
+    placeholder="Optional, clear album to search all photos..."
+    class="form-input"
+    list="personSuggestions"
+    autocomplete="off"
+    readonly
+    style="flex:1; margin:0;"
+  >
+  <datalist id="personSuggestions"></datalist>
 </div>
 
 <div class="form-group">
@@ -51,6 +67,14 @@
   <div class="toggle-container">
     <input type="checkbox" id="showCaptions" name="showCaptions" class="toggle-checkbox" value="false" onclick="this.value = this.checked ? 'true' : 'false'">
     <label for="showCaptions" class="toggle-label"></label>
+  </div>
+</div>
+
+<div class="form-group">
+  <label for="usePreviews" class="form-label">Use Previews (smaller downloads):</label>
+  <div class="toggle-container">
+    <input type="checkbox" id="usePreviews" name="usePreviews" class="toggle-checkbox" value="true">
+    <label for="usePreviews" class="toggle-label"></label>
   </div>
 </div>
 
@@ -67,9 +91,11 @@
   <div class="form-group">
     <label for="randomize" class="form-label">Random Order:</label>
     <div class="toggle-container">
-      <input type="checkbox" id="randomize" name="randomize" class="toggle-checkbox" value="false" onclick="this.value = this.checked ? 'true' : 'false'">
+      <input type="checkbox" id="randomize" name="randomize" class="toggle-checkbox" value="true" checked>
       <label for="randomize" class="toggle-label"></label>
     </div>
+    <!-- Submitted when the toggle is off; the checkbox comes first and wins when on -->
+    <input type="hidden" name="randomize" value="false">
   </div>
 
   <div class="form-group">
@@ -158,9 +184,14 @@ function _lsWrite(obj) {
 
 function _saveAllSettings() {
   const s = _lsRead();
+  s.album = document.getElementById("album").value;
+  s.tagFilter = document.getElementById("tagFilter").value;
+  s.personFilter = document.getElementById("personFilter").value;
+  s.usePreviews = document.getElementById("usePreviews").checked;
   s.showCaptions = document.getElementById("showCaptions").checked;
   s.padImage = document.getElementById("padImage").checked;
-  s.randomize = document.getElementById("randomize").checked;
+  // Not "randomize": older versions stored that while the toggle had no effect
+  s.randomOrder = document.getElementById("randomize").checked;
   const bgRadio = document.querySelector('input[name="backgroundOption"]:checked');
   s.backgroundOption = bgRadio ? bgRadio.value : "blur";
   s.backgroundColor = document.getElementById("backgroundColor").value || "#ffffff";
@@ -231,12 +262,36 @@ function toggleCollapsible(button) {
 
   function setAlbumEnabled(enabled) {
     const album = document.getElementById("album");
-    if (album) album.disabled = !enabled;
+    if (album) album.readOnly = !enabled;
   }
 
   function setTagEnabled(enabled) {
     const tag = document.getElementById("tagFilter");
-    if (tag) tag.disabled = !enabled;
+    if (tag) tag.readOnly = !enabled;
+  }
+
+  function setPersonEnabled(enabled) {
+    const person = document.getElementById("personFilter");
+    if (person) person.readOnly = !enabled;
+  }
+
+  async function loadPeople(baseUrl) {
+    const personEl = document.getElementById("personFilter");
+    try {
+      const res = await fetch(`/plugin/immich/immich_people?base_url=${encodeURIComponent(baseUrl)}`, { cache: "no-store" });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || "Failed to retrieve Immich people.");
+      const datalist = document.getElementById("personSuggestions");
+      datalist.innerHTML = "";
+      data.people.forEach(name => {
+        const opt = document.createElement("option");
+        opt.value = name;
+        datalist.appendChild(opt);
+      });
+    } catch (e) {
+      console.error("Failed to load people:", e);
+      personEl.placeholder = e.message;
+    }
   }
 
   function normalizeBaseUrl(raw) {
@@ -268,13 +323,14 @@ function toggleCollapsible(button) {
       _isUrlValid = false;
       setAlbumEnabled(false);
       setTagEnabled(false);
+      setPersonEnabled(false);
       return false;
     }
 
     if (urlEl.value.trim() !== normalized) urlEl.value = normalized;
 
     if (_lastValidatedUrl === normalized) {
-      if (_isUrlValid) { setAlbumEnabled(true); setTagEnabled(true); }
+      if (_isUrlValid) { setAlbumEnabled(true); setTagEnabled(true); setPersonEnabled(true); }
       return _isUrlValid;
     }
 
@@ -282,6 +338,7 @@ function toggleCollapsible(button) {
     _inFlight = true;
     setAlbumEnabled(false);
     setTagEnabled(false);
+    setPersonEnabled(false);
 
     try {
       const controller = new AbortController();
@@ -301,7 +358,6 @@ function toggleCollapsible(button) {
         localStorage.setItem("immich_base_url", normalized);
 
         const albumEl = document.getElementById("album");
-        const savedAlbum = albumEl.getAttribute("data-saved-value") || "";
         const datalistAl = document.getElementById("albumSuggestions");
         datalistAl.innerHTML = "";
         (data.albums || []).forEach(a => {
@@ -309,9 +365,13 @@ function toggleCollapsible(button) {
           opt.value = a.name;
           datalistAl.appendChild(opt);
         });
-        if (savedAlbum) albumEl.value = savedAlbum;
-        else if (data.albums && data.albums.length > 0) albumEl.value = data.albums[0].name;
+        // Blank album + person means "all photos", so only preselect without a person
+        if (!albumEl.value && !document.getElementById("personFilter").value && data.albums && data.albums.length > 0) albumEl.value = data.albums[0].name;
         setAlbumEnabled(true);
+
+        // Enable even if suggestions fail to load, so a name can still be typed
+        setPersonEnabled(true);
+        loadPeople(normalized);
 
         try {
           const tagRes = await fetch(`/plugin/immich/immich_tags?base_url=${encodeURIComponent(normalized)}`, { cache: "no-store" });
@@ -336,6 +396,7 @@ function toggleCollapsible(button) {
       if (showAlertOnError) alert((data && data.error) || "Please enter a valid Immich Base URL.");
       setAlbumEnabled(false);
       setTagEnabled(false);
+      setPersonEnabled(false);
       return false;
 
     } catch (error) {
@@ -345,6 +406,7 @@ function toggleCollapsible(button) {
       if (showAlertOnError) alert("Please enter a valid Immich Base URL.");
       setAlbumEnabled(false);
       setTagEnabled(false);
+      setPersonEnabled(false);
       return false;
     } finally {
       _inFlight = false;
@@ -354,6 +416,7 @@ function toggleCollapsible(button) {
   document.addEventListener("DOMContentLoaded", () => {
     setAlbumEnabled(false);
     setTagEnabled(false);
+    setPersonEnabled(false);
 
     let backgroundOption = "blur";
 
@@ -362,20 +425,10 @@ function toggleCollapsible(button) {
 
     if (typeof loadPluginSettings !== "undefined" && loadPluginSettings) {
       const urlVal = (pluginSettings && pluginSettings.url) ? pluginSettings.url : storedUrl;
-      const albumVal = (pluginSettings && pluginSettings.album) ? pluginSettings.album : "";
-      const tagVal = (pluginSettings && pluginSettings.tagFilter) ? pluginSettings.tagFilter : "";
 
       document.getElementById("url").value = urlVal;
 
-      const albumEl = document.getElementById("album");
-      albumEl.setAttribute("data-saved-value", albumVal);
-      albumEl.value = albumVal;
-
-      document.getElementById("tagFilter").value = tagVal;
-
       document.getElementById("padImage").checked = (pluginSettings && pluginSettings.padImage == "false");
-      document.getElementById("randomize").checked = !!(pluginSettings && pluginSettings.randomize);
-      if (document.getElementById("randomize").checked) document.getElementById("randomize").value = "true";
 
       document.getElementById("backgroundColor").value = (pluginSettings && pluginSettings.backgroundColor) || "#ffffff";
       backgroundOption = (pluginSettings && pluginSettings.backgroundOption) || "blur";
@@ -383,6 +436,17 @@ function toggleCollapsible(button) {
 
     // Restore all toggle/radio/slider settings from localStorage
     const saved = _lsRead();
+
+    // For these, a saved plugin instance is authoritative (even when blank);
+    // localStorage only fills in when there is no instance yet.
+    const isInstance = typeof loadPluginSettings !== "undefined" && loadPluginSettings;
+    const source = (isInstance ? pluginSettings : saved) || {};
+    ["album", "tagFilter", "personFilter"].forEach(id => {
+      document.getElementById(id).value = source[id] || "";
+    });
+    document.getElementById("usePreviews").checked = String(source.usePreviews) === "true";
+    document.getElementById("randomize").checked =
+      String(isInstance ? source.randomize : source.randomOrder) !== "false";
 
     if (typeof saved.showCaptions === "boolean") {
       document.getElementById("showCaptions").checked = saved.showCaptions;
@@ -392,11 +456,6 @@ function toggleCollapsible(button) {
     if (typeof saved.padImage === "boolean") {
       document.getElementById("padImage").checked = saved.padImage;
       document.getElementById("padImage").value = saved.padImage ? "true" : "false";
-    }
-
-    if (typeof saved.randomize === "boolean") {
-      document.getElementById("randomize").checked = saved.randomize;
-      document.getElementById("randomize").value = saved.randomize ? "true" : "false";
     }
 
     if (saved.backgroundOption) {
@@ -438,7 +497,7 @@ function toggleCollapsible(button) {
     if (bgRadio) bgRadio.checked = true;
 
     // Auto-save on any change
-    ["showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
+    ["album", "tagFilter", "personFilter", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener("change", _saveAllSettings);
