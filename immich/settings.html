@@ -43,7 +43,7 @@
 <div class="form-group">
   <label for="showCaptions" class="form-label">Show Captions:</label>
   <div class="toggle-container">
-    <input type="checkbox" id="showCaptions" name="showCaptions" class="toggle-checkbox" value="false" onclick="this.value = this.checked ? 'true' : 'false'">
+    <input type="checkbox" id="showCaptions" name="showCaptions" class="toggle-checkbox" value="true">
     <label for="showCaptions" class="toggle-label"></label>
   </div>
 </div>
@@ -178,52 +178,12 @@
 
 
 <script>
-const LS_KEY_IMMICH = "immich_ui_settings_v1";
-
 // Full LUT data passed from backend
 const lutData = {{ lut_data | tojson }};
-
-function _lsRead() {
-  try {
-    const raw = localStorage.getItem(LS_KEY_IMMICH);
-    return raw ? JSON.parse(raw) : {};
-  } catch { return {}; }
-}
-
-function _lsWrite(obj) {
-  try {
-    localStorage.setItem(LS_KEY_IMMICH, JSON.stringify(obj || {}));
-  } catch {}
-}
-
-function _saveAllSettings() {
-  const s = _lsRead();
-  s.filters = document.getElementById("filters").value;
-  s.photoOrientation = document.getElementById("photoOrientation").value;
-  s.locationCorner = document.getElementById("locationCorner").value;
-  s.dateCorner = document.getElementById("dateCorner").value;
-  s.dateFormat = document.getElementById("dateFormat").value;
-  s.textSize = document.getElementById("textSize").value;
-  s.usePreviews = document.getElementById("usePreviews").checked;
-  s.showCaptions = document.getElementById("showCaptions").checked;
-  s.padImage = document.getElementById("padImage").checked;
-  // Not "randomize": older versions stored that while the toggle had no effect
-  s.randomOrder = document.getElementById("randomize").checked;
-  const bgRadio = document.querySelector('input[name="backgroundOption"]:checked');
-  s.backgroundOption = bgRadio ? bgRadio.value : "blur";
-  s.backgroundColor = document.getElementById("backgroundColor").value || "#ffffff";
-  s.saturation = parseFloat(document.getElementById("saturation").value);
-  s.brightness = parseFloat(document.getElementById("brightness").value);
-  s.contrast = parseFloat(document.getElementById("contrast").value);
-  s.sharpness = parseFloat(document.getElementById("sharpness").value);
-  s.lut = document.getElementById("lut").value;
-  _lsWrite(s);
-}
 
 function updateSliderValue(slider) {
   const valueDisplay = document.getElementById(slider.id + "-value");
   if (valueDisplay) valueDisplay.textContent = parseFloat(slider.value).toFixed(1);
-  _saveAllSettings();
 }
 
 function setSlider(id, val) {
@@ -265,8 +225,6 @@ if (!lutName) {
     }
     setSlidersLocked(true);
   }
-
-  _saveAllSettings();
 }
 
 function toggleCollapsible(button) {
@@ -306,7 +264,6 @@ function toggleCollapsible(button) {
           const text = g.map(c => `${c.type} "${c.name}"`).join(" AND ");
           return groups.length > 1 && g.length > 1 ? `(${text})` : text;
         }).join(" OR ");
-    _saveAllSettings();
   }
 
   function makeSelect(options, value, label, onChange) {
@@ -478,7 +435,6 @@ function toggleCollapsible(button) {
       if (res.ok && data && data.ok) {
         _lastValidatedUrl = normalized;
         _isUrlValid = true;
-        localStorage.setItem("immich_base_url", normalized);
 
         const datalistAl = document.getElementById("albumSuggestions");
         datalistAl.innerHTML = "";
@@ -529,58 +485,29 @@ function toggleCollapsible(button) {
   document.addEventListener("DOMContentLoaded", () => {
     setFiltersEnabled(false);
 
-    let backgroundOption = "blur";
+    // Earlier versions kept the last used settings in the browser
+    try {
+      ["immich_ui_settings_v1", "immich_base_url"].forEach(key => localStorage.removeItem(key));
+    } catch {}
 
-    const storedUrl = localStorage.getItem("immich_base_url") || "";
-    document.getElementById("url").value = storedUrl;
-
-    if (typeof loadPluginSettings !== "undefined" && loadPluginSettings) {
-      const urlVal = (pluginSettings && pluginSettings.url) ? pluginSettings.url : storedUrl;
-
-      document.getElementById("url").value = urlVal;
-
-      document.getElementById("padImage").checked = (pluginSettings && pluginSettings.padImage == "false");
-
-      document.getElementById("backgroundColor").value = (pluginSettings && pluginSettings.backgroundColor) || "#ffffff";
-      backgroundOption = (pluginSettings && pluginSettings.backgroundOption) || "blur";
-    }
-
-    // Restore all toggle/radio/slider settings from localStorage
-    const saved = _lsRead();
-
-    // For these, a saved plugin instance is authoritative (even when blank);
-    // localStorage only fills in when there is no instance yet.
+    // Only a saved plugin instance has settings; a new one starts with the defaults
     const isInstance = typeof loadPluginSettings !== "undefined" && loadPluginSettings;
-    const source = (isInstance ? pluginSettings : saved) || {};
+    const source = (isInstance && pluginSettings) || {};
+    document.getElementById("url").value = source.url || "";
     document.getElementById("photoOrientation").value = source.photoOrientation || "any";
     document.getElementById("locationCorner").value = source.locationCorner || "off";
     document.getElementById("dateCorner").value = source.dateCorner || "off";
     document.getElementById("dateFormat").value = source.dateFormat || "dmy";
     document.getElementById("textSize").value = source.textSize || "small";
     document.getElementById("usePreviews").checked = String(source.usePreviews) === "true";
-    document.getElementById("randomize").checked =
-      String(isInstance ? source.randomize : source.randomOrder) !== "false";
-
-    if (typeof saved.showCaptions === "boolean") {
-      document.getElementById("showCaptions").checked = saved.showCaptions;
-      document.getElementById("showCaptions").value = saved.showCaptions ? "true" : "false";
-    }
-
-    if (typeof saved.padImage === "boolean") {
-      document.getElementById("padImage").checked = saved.padImage;
-      document.getElementById("padImage").value = saved.padImage ? "true" : "false";
-    }
-
-    if (saved.backgroundOption) {
-      backgroundOption = saved.backgroundOption;
-    }
-
-    if (saved.backgroundColor) {
-      document.getElementById("backgroundColor").value = saved.backgroundColor;
-    }
+    document.getElementById("randomize").checked = String(source.randomize) !== "false";
+    document.getElementById("showCaptions").checked = source.showCaptions === "true";
+    // The toggle submits "false" when on: scale to fill instead of padding
+    document.getElementById("padImage").checked = source.padImage === "false";
+    document.getElementById("backgroundColor").value = source.backgroundColor || "#ffffff";
 
     // Restore LUT selection first (affects slider state)
-    const savedLut = saved.lut || "";
+    const savedLut = source.lut || "";
     const lutSelect = document.getElementById("lut");
     if (lutSelect) lutSelect.value = savedLut;
 
@@ -593,36 +520,18 @@ function toggleCollapsible(button) {
       });
       setSlidersLocked(true);
     } else {
-      // No LUT — restore sliders from localStorage
+      // No LUT — restore the slider values
       ["saturation", "brightness", "contrast", "sharpness"].forEach(id => {
-        let val;
-        if (typeof saved[id] === "number") {
-          val = saved[id];
-        } else {
-          val = 1.0;
-        }
-        setSlider(id, val);
+        const val = parseFloat(source[id]);
+        setSlider(id, Number.isNaN(val) ? 1.0 : val);
       });
       setSlidersLocked(false);
     }
 
-    const bgRadio = document.querySelector(`input[name="backgroundOption"][value="${backgroundOption}"]`);
+    const bgRadio = document.querySelector(`input[name="backgroundOption"][value="${source.backgroundOption || "blur"}"]`);
     if (bgRadio) bgRadio.checked = true;
 
     setupFilters(source);
-
-    // Auto-save on any change
-    ["photoOrientation", "locationCorner", "dateCorner", "dateFormat", "textSize", "usePreviews", "showCaptions", "padImage", "randomize", "backgroundColor", "saturation", "brightness", "contrast", "sharpness", "lut"].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) {
-        el.addEventListener("change", _saveAllSettings);
-        el.addEventListener("input", _saveAllSettings);
-      }
-    });
-
-    document.querySelectorAll('input[name="backgroundOption"]').forEach(el => {
-      el.addEventListener("change", _saveAllSettings);
-    });
 
     const urlEl = document.getElementById("url");
     if (urlEl) {
