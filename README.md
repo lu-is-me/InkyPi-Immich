@@ -21,8 +21,6 @@ Display photos from Immich on InkyPi, selected by album, tag, people or any comb
 
 ## Screenshots
 
-The settings page of an earlier version; newer versions have more options:
-
 ![Settings page](immich/docs/images/immich_menu.jpg)
 
 ![Photo with a caption](immich/docs/images/zuma.png)
